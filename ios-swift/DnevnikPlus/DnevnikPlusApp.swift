@@ -3,11 +3,17 @@ import SwiftUI
 @main
 struct DnevnikPlusApp: App {
     @StateObject private var store = DiaryStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active, store.session != nil {
+                        store.refresh()
+                    }
+                }
         }
     }
 }

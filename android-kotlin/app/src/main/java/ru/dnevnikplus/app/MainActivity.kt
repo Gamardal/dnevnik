@@ -1,6 +1,21 @@
 package ru.dnevnikplus.app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import androidx.core.app.NotificationCompat
+import ru.dnevnikplus.app.model.Grade
+import ru.dnevnikplus.app.model.GradeUtils
+import ru.dnevnikplus.app.widget.DiaryWidgetProvider
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -56,6 +71,7 @@ private enum class MainTab(val label: String) {
 
 @Composable
 private fun DnevnikPlusRoot() {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var session by remember { mutableStateOf<AuthSession?>(null) }
     var gosuslugiTarget by remember { mutableStateOf<Pair<RegionConfig, String>?>(null) }
     var activeTab by remember { mutableStateOf(MainTab.SCHEDULE) }
@@ -87,6 +103,8 @@ private fun DnevnikPlusRoot() {
                         className = res.className ?: activeSession.className,
                     )
                 }
+                notifyNewGradesAndroid(context, res.snapshot.grades)
+                syncWidgetAndroid(context, res.snapshot)
             }
             isLoadingData = false
         }
@@ -251,5 +269,75 @@ private fun DnevnikPlusRoot() {
                 }
             }
         }
+    }
+}
+
+private fun notifyNewGradesAndroid(context: Context, grades: List<Grade>) {
+    if (grades.isEmpty()) return
+    val prefs = context.getSharedPreferences("dnevnik_grades_prefs", Context.MODE_PRIVATE)
+    val known = prefs.getStringSet("known_ids", null)
+    val currentIds = grades.map { it.id }.toSet()
+    if (known == null) {
+        prefs.edit().putStringSet("known_ids", currentIds).apply()
+        return
+    }
+    val newGrades = grades.filter { it.id !in known }
+    if (newGrades.isEmpty()) return
+    prefs.edit().putStringSet("known_ids", known + currentIds).apply()
+
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val ch = NotificationChannel("grades_channel", "Новые оценки", NotificationManager.IMPORTANCE_DEFAULT)
+        manager.createNotificationChannel(ch)
+    }
+    newGrades.take(5).forEachIndexed { idx, g ->
+        val notif = NotificationCompat.Builder(context, "grades_channel")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Новая оценка: ${g.value} по «${g.subject}»")
+            .setContentText("${g.reason} • Важность ×${g.weight}")
+            .setAutoCancel(true)
+            .build()
+        manager.notify(2000 + idx, notif)
+    }
+}
+
+private fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
+    val today = LocalDate.now().toString()
+    val nowHHMM = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+
+    val todayDay = snapshot.schedule.firstOrNull { it.date == today && it.lessons.isNotEmpty() }
+    val targetDay = if (todayDay != null) {
+        val lastEnd = todayDay.lessons.lastOrNull()?.endTime?.ifBlank { todayDay.lessons.lastOrNull()?.startTime ?: "23:59" } ?: "23:59"
+        if (nowHHMM < lastEnd) todayDay else snapshot.schedule.firstOrNull { it.date > today && it.lessons.isNotEmpty() } ?: todayDay
+    } else {
+        snapshot.schedule.firstOrNull { it.date > today && it.lessons.isNotEmpty() } ?: snapshot.schedule.lastOrNull()
+    }
+
+    val targetLesson = if (targetDay?.date == today) {
+        targetDay.lessons.firstOrNull { (it.endTime.ifBlank { it.startTime }) > nowHHMM } ?: targetDay.lessons.firstOrNull()
+    } else {
+        targetDay?.lessons?.firstOrNull()
+    }
+
+    val isNextDay = (targetDay?.date ?: today) > today
+    val dayTitle = (if (isNextDay) "След. • " else "") + (targetDay?.dayOfWeek ?: "Дневник+")
+    val avg = GradeUtils.calculateWeightedAverage(snapshot.grades)
+    val timeText = listOfNotNull(targetLesson?.startTime, targetLesson?.endTime).filter { it.isNotBlank() }.joinToString(" – ")
+
+    context.getSharedPreferences("dnevnik_widget", Context.MODE_PRIVATE).edit()
+        .putString("dayTitle", dayTitle)
+        .putString("nextSubject", targetLesson?.subject ?: "Нет уроков")
+        .putString("nextTime", timeText)
+        .putString("avg", if (avg > 0) String.format(Locale.US, "%.2f", avg) else "—")
+        .apply()
+
+    val manager = AppWidgetManager.getInstance(context)
+    val ids = manager.getAppWidgetIds(ComponentName(context, DiaryWidgetProvider::class.java))
+    if (ids.isNotEmpty()) {
+        val intent = Intent(context, DiaryWidgetProvider::class.java).apply {
+            action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+        }
+        context.sendBroadcast(intent)
     }
 }

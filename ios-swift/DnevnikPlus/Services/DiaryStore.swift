@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import WidgetKit
 
 @MainActor
@@ -18,13 +19,19 @@ final class DiaryStore: ObservableObject {
     private var cachedPersonId: String = ""
     private var cachedSchoolId: String = ""
     private let sessionKey = "dnevnikplus.session.v1"
+    private let knownGradesKey = "dnevnikplus.knownGradeIds.v1"
 
     init() {
+        requestNotificationPermission()
         if let data = UserDefaults.standard.data(forKey: sessionKey),
            let saved = try? JSONDecoder().decode(AuthSession.self, from: data) {
             self.session = saved
             loadDemoOrRegionalData()
         }
+    }
+
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
     func login(session newSession: AuthSession) {
@@ -307,23 +314,91 @@ final class DiaryStore: ObservableObject {
         self.grades = parsedGrades
         self.homework = parsedHomework.sorted { $0.dueDate > $1.dueDate }
         self.schedule = parsedSchedule
+        notifyAboutNewGrades(parsedGrades)
         syncWidgetData()
     }
 
+    private func notifyAboutNewGrades(_ latestGrades: [Grade]) {
+        guard !latestGrades.isEmpty else { return }
+        let savedIds = UserDefaults.standard.stringArray(forKey: knownGradesKey)
+        let allIds = latestGrades.map(\.id)
+
+        guard let existing = savedIds else {
+            // First sync: seed known grades without spamming old ones
+            UserDefaults.standard.set(allIds, forKey: knownGradesKey)
+            return
+        }
+
+        let existingSet = Set(existing)
+        let newGrades = latestGrades.filter { !existingSet.contains($0.id) }
+        if !newGrades.isEmpty {
+            UserDefaults.standard.set(Array(Set(existing + allIds)), forKey: knownGradesKey)
+            for grade in newGrades.prefix(5) {
+                let content = UNMutableNotificationContent()
+                content.title = "Новая оценка: \(grade.value) по «\(grade.subject)»"
+                content.body = "\(grade.reason) • Важность ×\(grade.weight)"
+                content.sound = .default
+                let req = UNNotificationRequest(
+                    identifier: "grade-\(grade.id)",
+                    content: content,
+                    trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+                )
+                UNUserNotificationCenter.current().add(req)
+            }
+        }
+    }
+
     private func syncWidgetData() {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        let today = fmt.string(from: Date())
-        let targetDay = schedule.first(where: { $0.date == today })
-            ?? schedule.first(where: { $0.date >= today })
-            ?? schedule.last
+        let now = Date()
+        let dateFmt = DateFormatter()
+        dateFmt.dateFormat = "yyyy-MM-dd"
+        let today = dateFmt.string(from: now)
+
+        let timeFmt = DateFormatter()
+        timeFmt.dateFormat = "HH:mm"
+        let nowHHMM = timeFmt.string(from: now)
+
+        var targetDay: DaySchedule?
+        var targetLesson: Lesson?
+
+        if let todaySchedule = schedule.first(where: { $0.date == today }), !todaySchedule.lessons.isEmpty {
+            let lastEnd = todaySchedule.lessons.last?.endTime.isEmpty == false
+                ? todaySchedule.lessons.last!.endTime
+                : (todaySchedule.lessons.last?.startTime ?? "23:59")
+
+            if nowHHMM < lastEnd {
+                // Today's classes are still ongoing or haven't started yet
+                targetDay = todaySchedule
+                targetLesson = todaySchedule.lessons.first(where: {
+                    let end = $0.endTime.isEmpty ? $0.startTime : $0.endTime
+                    return nowHHMM < end
+                }) ?? todaySchedule.lessons.first
+            }
+        }
+
+        // If today has no classes or all today's classes finished -> show next school day
+        if targetDay == nil {
+            if let nextDay = schedule.first(where: { $0.date > today && !$0.lessons.isEmpty }) {
+                targetDay = nextDay
+                targetLesson = nextDay.lessons.first
+            } else {
+                targetDay = schedule.last
+                targetLesson = targetDay?.lessons.first
+            }
+        }
+
+        let isNextDay = (targetDay?.date ?? today) > today
+        let dayPrefix = isNextDay ? "След. • " : ""
+        let dayTitle = "\(dayPrefix)\(targetDay?.dayOfWeek ?? "Дневник+")"
 
         let avg = GradeUtils.calculateWeightedAverage(grades)
         let defaults = UserDefaults(suiteName: "group.ru.dnevnikplus.app")
-        defaults?.set(targetDay?.dayOfWeek ?? "Дневник+", forKey: "widget.dayTitle")
-        defaults?.set(targetDay?.lessons.first?.subject ?? "Нет уроков", forKey: "widget.nextSubject")
-        let firstLesson = targetDay?.lessons.first
-        let timeText = [firstLesson?.startTime, firstLesson?.endTime].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " – ")
+        defaults?.set(dayTitle, forKey: "widget.dayTitle")
+        defaults?.set(targetLesson?.subject ?? "Нет уроков", forKey: "widget.nextSubject")
+        let timeText = [targetLesson?.startTime, targetLesson?.endTime]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " – ")
         defaults?.set(timeText, forKey: "widget.nextTime")
         defaults?.set(targetDay?.lessons.count ?? 0, forKey: "widget.lessonsCount")
         defaults?.set(avg > 0 ? String(format: "%.2f", avg) : "—", forKey: "widget.weightedAvg")
