@@ -52,12 +52,47 @@ struct DnevnikPlusApp: App {
 
 private struct RootView: View {
     @EnvironmentObject private var store: DiaryStore
+    @Environment(\.openURL) private var openURL
+
+    private let sourceUrl = "https://raw.githubusercontent.com/Gamardal/dnevnik/main/altstore-source.json"
 
     var body: some View {
-        if store.session == nil {
-            LoginView()
-        } else {
-            MainTabView()
+        Group {
+            if store.session == nil {
+                LoginView()
+            } else {
+                MainTabView()
+            }
+        }
+        .alert(
+            "Доступно обновление \(store.availableUpdateVersion ?? "")",
+            isPresented: Binding(
+                get: { store.availableUpdateVersion != nil && store.availableUpdateIpaUrl != nil },
+                set: { if !$0 { store.availableUpdateVersion = nil } }
+            )
+        ) {
+            if let ipa = store.availableUpdateIpaUrl {
+                let encodedIpa = ipa.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipa.absoluteString
+                let encodedSrc = sourceUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceUrl
+                if let trollUrl = URL(string: "apple-magnifier://install?url=\(encodedIpa)"),
+                   UIApplication.shared.canOpenURL(trollUrl) {
+                    Button("Обновить через TrollStore") { openURL(trollUrl) }
+                }
+                if let sideUrl = URL(string: "sidestore://source?url=\(encodedSrc)"),
+                   UIApplication.shared.canOpenURL(sideUrl) {
+                    Button("Открыть в SideStore") { openURL(sideUrl) }
+                }
+                if let altUrl = URL(string: "altstore://source?url=\(encodedSrc)"),
+                   UIApplication.shared.canOpenURL(altUrl) {
+                    Button("Открыть в AltStore") { openURL(altUrl) }
+                }
+                Button("Скачать .IPA") { openURL(ipa) }
+            }
+            Button("Позже", role: .cancel) {
+                store.availableUpdateVersion = nil
+            }
+        } message: {
+            Text("Выберите способ установки новой версии без удаления приложения.")
         }
     }
 }

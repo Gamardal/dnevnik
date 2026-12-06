@@ -302,10 +302,17 @@ object DnevnikRuRepository {
 
         val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById)
         val rawHomework = parseHomeworks(homeworksRaw, lessonTopicById).sortedByDescending { it.dueDate }
+        val baseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
+        val todayMinus14 = LocalDate.now().minusDays(14).toString()
+        val recentLessonIds = baseSchedule
+            .filter { it.date >= todayMinus14 }
+            .flatMap { it.lessons }
+            .map { it.id }
+        val allTargetLessonIds = (rawHomework.mapNotNull { it.lessonId } + recentLessonIds).distinct()
         val lessonFilesMap = if (cookies.isNotBlank() && schoolId.isNotBlank()) {
             fetchLessonAttachments(
                 schoolId = schoolId,
-                lessonIds = rawHomework.mapNotNull { it.lessonId }.distinct(),
+                lessonIds = allTargetLessonIds,
                 cookies = cookies,
             )
         } else {
@@ -321,13 +328,16 @@ object DnevnikRuRepository {
                 item.copy(attachments = merged)
             }
         }
-        val schedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap).map { day ->
+        val schedule = baseSchedule.map { day ->
             day.copy(
                 lessons = day.lessons.map { l ->
-                    if (!l.hasAttachments && lessonFilesMap[l.id]?.isNotEmpty() == true) {
-                        l.copy(hasAttachments = true)
-                    } else {
+                    val extra = lessonFilesMap[l.id].orEmpty()
+                    if (extra.isEmpty()) {
                         l
+                    } else {
+                        val existingUrls = l.attachments.map { it.url }.toSet()
+                        val merged = l.attachments + extra.filter { it.url !in existingUrls }
+                        l.copy(hasAttachments = true, attachments = merged)
                     }
                 },
             )

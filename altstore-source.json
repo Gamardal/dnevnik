@@ -1,0 +1,35 @@
+{
+  "name": "Дневник+ Source",
+  "subtitle": "Официальный источник обновлений Дневник+",
+  "description": "Альтернативный мобильный дневник для российских школ (Дневник.ру / Госуслуги)",
+  "website": "https://github.com/Gamardal/dnevnik",
+  "sourceURL": "https://raw.githubusercontent.com/Gamardal/dnevnik/main/altstore-source.json",
+  "apps": [
+    {
+      "name": "Дневник+",
+      "bundleIdentifier": "ru.dnevnikplus.app",
+      "developerName": "Gamardal",
+      "subtitle": "Расписание, оценки, ДЗ и виджеты",
+      "localizedDescription": "Нативный клиент Дневник.ру с виджетами, уведомлениями об оценках, файлами уроков и автообновлением.",
+      "iconURL": "https://raw.githubusercontent.com/Gamardal/dnevnik/main/ios-swift/DnevnikPlus/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "2563EB",
+      "versions": [
+        {
+          "version": "1.0.9",
+          "date": "2026-12-06",
+          "size": 2500000,
+          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.9/DnevnikPlus-iOS-unsigned.ipa",
+          "localizedDescription": "Файлы уроков в расписании, автообновление и объединение с TrollStore / AltStore / SideStore.",
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups",
+          "keychain-access-groups"
+        ],
+        "privacy": {}
+      }
+    }
+  ]
+}

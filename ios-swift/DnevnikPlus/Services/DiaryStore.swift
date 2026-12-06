@@ -16,6 +16,8 @@ final class DiaryStore: ObservableObject {
     @Published var allSubjects: [String] = []
     @Published var isLoadingData = false
     @Published var loadError: String?
+    @Published var availableUpdateVersion: String?
+    @Published var availableUpdateIpaUrl: URL?
 
     private var cachedPersonId: String = ""
     private var cachedSchoolId: String = ""
@@ -29,6 +31,42 @@ final class DiaryStore: ObservableObject {
             self.session = saved
             loadDemoOrRegionalData()
         }
+        Task { await checkForUpdates() }
+    }
+
+    func checkForUpdates() async {
+        guard let url = URL(string: "https://api.github.com/repos/Gamardal/dnevnik/releases/latest") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue("DnevnikPlus-iOS", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = json["tag_name"] as? String else { return }
+
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        guard isNewerVersion(remote: tag, local: current) else { return }
+
+        let assets = json["assets"] as? [[String: Any]] ?? []
+        if let ipaAsset = assets.first(where: { ($0["name"] as? String ?? "").lowercased().hasSuffix(".ipa") }),
+           let dlStr = ipaAsset["browser_download_url"] as? String,
+           let dlUrl = URL(string: dlStr) {
+            self.availableUpdateVersion = tag
+            self.availableUpdateIpaUrl = dlUrl
+        }
+    }
+
+    private func isNewerVersion(remote: String, local: String) -> Bool {
+        let r = remote.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: ".").compactMap { Int($0) }
+        let l = local.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: ".").compactMap { Int($0) }
+        let count = max(r.count, l.count)
+        for i in 0..<count {
+            let rv = i < r.count ? r[i] : 0
+            let lv = i < l.count ? l[i] : 0
+            if rv != lv { return rv > lv }
+        }
+        return false
     }
 
     private func requestNotificationPermission() {
@@ -324,7 +362,12 @@ final class DiaryStore: ObservableObject {
 
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById)
         let rawHomework = parseHomeworks(hwData, lessonTopicById: lessonTopicById)
-        let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId }))
+        let baseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let cutoff = fmt.string(from: Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date())
+        let recentLessonIds = baseSchedule.filter { $0.date >= cutoff }.flatMap { $0.lessons.map(\.id) }
+        let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId } + recentLessonIds))
         let cookies = currentSession.cookies ?? ""
         let lessonFilesMap: [String: [Attachment]]
         if !cookies.isEmpty && !schoolId.isEmpty && !lessonIds.isEmpty {
@@ -353,28 +396,30 @@ final class DiaryStore: ObservableObject {
             )
         }
 
-        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap).map { day in
+        let parsedSchedule = baseSchedule.map { day in
             DaySchedule(
                 date: day.date,
                 dayOfWeek: day.dayOfWeek,
                 shortDay: day.shortDay,
                 lessons: day.lessons.map { l in
-                    if !l.hasAttachments, let extra = lessonFilesMap[l.id], !extra.isEmpty {
-                        return Lesson(
-                            id: l.id,
-                            number: l.number,
-                            startTime: l.startTime,
-                            endTime: l.endTime,
-                            subject: l.subject,
-                            room: l.room,
-                            teacher: l.teacher,
-                            topic: l.topic,
-                            homeworkSummary: l.homeworkSummary,
-                            hasAttachments: true,
-                            grades: l.grades
-                        )
-                    }
-                    return l
+                    let extra = lessonFilesMap[l.id] ?? []
+                    if extra.isEmpty { return l }
+                    let existingUrls = Set(l.attachments.map(\.url))
+                    let merged = l.attachments + extra.filter { !existingUrls.contains($0.url) }
+                    return Lesson(
+                        id: l.id,
+                        number: l.number,
+                        startTime: l.startTime,
+                        endTime: l.endTime,
+                        subject: l.subject,
+                        room: l.room,
+                        teacher: l.teacher,
+                        topic: l.topic,
+                        homeworkSummary: l.homeworkSummary,
+                        hasAttachments: true,
+                        attachments: merged,
+                        grades: l.grades
+                    )
                 }
             )
         }

@@ -1,5 +1,6 @@
 package ru.dnevnikplus.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -10,13 +11,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import ru.dnevnikplus.app.data.AppUpdater
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.ui.theme.BrandDanger
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
@@ -157,6 +161,40 @@ fun ProfileScreen(
                         )
                     }
                 }
+            }
+        }
+
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var isCheckingUpdate by remember { mutableStateOf(false) }
+
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    isCheckingUpdate = true
+                    val upd = AppUpdater.checkAndDownloadUpdate(ctx)
+                    isCheckingUpdate = false
+                    if (upd != null) {
+                        AppUpdater.installApk(ctx, upd.apkFile)
+                    } else {
+                        Toast.makeText(
+                            ctx,
+                            "Установлена актуальная версия v${AppUpdater.currentVersionName(ctx)}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            enabled = !isCheckingUpdate,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            if (isCheckingUpdate) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Text("Проверить обновления (v${AppUpdater.currentVersionName(ctx)})", fontWeight = FontWeight.Bold)
             }
         }
 

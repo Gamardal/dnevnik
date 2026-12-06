@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import WebKit
 
@@ -5,6 +6,7 @@ struct ScheduleView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var selectedIndex = 0
     @State private var showPortalSheet = false
+    @State private var previewURL: URL?
 
     private var todayIso: String {
         let fmt = DateFormatter()
@@ -202,6 +204,45 @@ struct ScheduleView: View {
                                         .background(Color.blue.opacity(0.1))
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
                                     }
+
+                                    ForEach(lesson.attachments) { att in
+                                        let isDownloading = store.downloadingIds.contains(att.id)
+                                        let isDownloaded = store.downloadedFiles[att.id] != nil
+                                        Button {
+                                            Task {
+                                                if let url = try? await store.downloadAttachment(att) {
+                                                    previewURL = url
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: "doc.fill")
+                                                    .font(.caption)
+                                                    .foregroundStyle(isDownloaded ? .green : .blue)
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    Text(att.name)
+                                                        .font(.caption.bold())
+                                                        .foregroundStyle(.primary)
+                                                        .lineLimit(1)
+                                                    Text(att.sizeLabel)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer()
+                                                if isDownloading {
+                                                    ProgressView()
+                                                } else {
+                                                    Image(systemName: isDownloaded ? "eye.fill" : "arrow.down.circle.fill")
+                                                        .foregroundStyle(isDownloaded ? .green : .blue)
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background((isDownloaded ? Color.green : Color.blue).opacity(0.08))
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                                 .padding(14)
                                 .background(Color(.secondarySystemGroupedBackground))
@@ -246,6 +287,7 @@ struct ScheduleView: View {
             }
             .onAppear { selectTodayOrNearest() }
             .onChange(of: store.schedule.count) { _ in selectTodayOrNearest() }
+            .quickLookPreview($previewURL)
             .sheet(isPresented: $showPortalSheet) {
                 LivePortalSheet()
             }

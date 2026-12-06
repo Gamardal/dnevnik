@@ -92,7 +92,35 @@ private fun DnevnikPlusRoot() {
     var isLoadingData by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showLivePortal by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<ru.dnevnikplus.app.data.AppUpdateInfo?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        availableUpdate = ru.dnevnikplus.app.data.AppUpdater.checkAndDownloadUpdate(context)
+    }
+
+    availableUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = { Text("Доступно обновление ${update.version}") },
+            text = { Text("Новая версия Дневник+ уже скачана в фоне и готова к установке без потери данных.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ru.dnevnikplus.app.data.AppUpdater.installApk(context, update.apkFile)
+                        availableUpdate = null
+                    },
+                ) {
+                    Text("Установить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text("Позже")
+                }
+            },
+        )
+    }
 
     fun refreshSessionData(activeSession: AuthSession) {
         scope.launch {

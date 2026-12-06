@@ -1,5 +1,6 @@
 package ru.dnevnikplus.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,21 +15,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.model.DaySchedule
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
 import ru.dnevnikplus.app.ui.theme.gradeColor
+import java.io.File
 import java.time.LocalDate
 
 @Composable
@@ -40,6 +47,10 @@ fun ScheduleScreen(
     onRefresh: () -> Unit = {},
     onOpenLivePortal: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloadingIds by remember { mutableStateOf(setOf<String>()) }
+    var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
     val todayIso = remember { LocalDate.now().toString() }
     var selectedDayIndex by remember(schedule) {
         val idx = schedule.indexOfFirst { it.date == todayIso }
@@ -351,6 +362,73 @@ fun ScheduleScreen(
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            lesson.attachments.forEach { att ->
+                                val isDownloading = att.id in downloadingIds
+                                val downloadedFile = downloadedPaths[att.id]
+                                val isDownloaded = downloadedFile != null
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !isDownloading) {
+                                            scope.launch {
+                                                if (downloadedFile != null) {
+                                                    openLocalFile(context, downloadedFile, att.mimeType)
+                                                } else {
+                                                    downloadingIds = downloadingIds + att.id
+                                                    val res = downloadAttachmentFile(context, att, session)
+                                                    downloadingIds = downloadingIds - att.id
+                                                    res.onSuccess { file ->
+                                                        downloadedPaths = downloadedPaths + (att.id to file)
+                                                        openLocalFile(context, file, att.mimeType)
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(context, "Ошибка: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    color = if (isDownloaded) BrandSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Description,
+                                            contentDescription = null,
+                                            tint = if (isDownloaded) BrandSuccess else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = att.name,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = att.sizeLabel,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (isDownloading) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(
+                                                if (isDownloaded) Icons.Default.OpenInNew else Icons.Default.CloudDownload,
+                                                contentDescription = null,
+                                                tint = if (isDownloaded) BrandSuccess else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp),
                                             )
                                         }
                                     }

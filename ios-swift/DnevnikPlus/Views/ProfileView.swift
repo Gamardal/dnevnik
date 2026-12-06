@@ -56,11 +56,33 @@ struct ProfileView: View {
                     }
                 }
 
-                Section("О приложении") {
-                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.6"
+                Section("Обновления (TrollStore / AltStore / SideStore)") {
+                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.9"
                     LabeledContent("Версия", value: "v\(version)")
+                    Button {
+                        Task { await store.checkForUpdates() }
+                    } label: {
+                        Label("Проверить обновления сейчас", systemImage: "arrow.clockwise.circle")
+                    }
+                    let latestIpa = "https://github.com/Gamardal/dnevnik/releases/latest/download/DnevnikPlus-iOS-unsigned.ipa"
+                    let srcUrl = "https://raw.githubusercontent.com/Gamardal/dnevnik/main/altstore-source.json"
+                    if let trollUrl = URL(string: "apple-magnifier://install?url=\(latestIpa)") {
+                        Link(destination: trollUrl) {
+                            Label("Установить / обновить через TrollStore", systemImage: "bolt.shield")
+                        }
+                    }
+                    if let sideUrl = URL(string: "sidestore://source?url=\(srcUrl)") {
+                        Link(destination: sideUrl) {
+                            Label("Добавить источник в SideStore", systemImage: "plus.app")
+                        }
+                    }
+                    if let altUrl = URL(string: "altstore://source?url=\(srcUrl)") {
+                        Link(destination: altUrl) {
+                            Label("Добавить источник в AltStore", systemImage: "square.stack.3d.up")
+                        }
+                    }
                     Link(destination: URL(string: "https://github.com/Gamardal/dnevnik/releases/latest")!) {
-                        Label("Проверить обновления (GitHub)", systemImage: "arrow.down.circle")
+                        Label("Открыть GitHub Releases", systemImage: "arrow.down.circle")
                     }
                 }
 

@@ -92,6 +92,7 @@ struct Lesson: Identifiable {
     let topic: String?
     let homeworkSummary: String?
     let hasAttachments: Bool
+    var attachments: [Attachment] = []
     let grades: [Grade]
 }
 

@@ -338,7 +338,7 @@ fun HomeworkScreen(
     }
 }
 
-private suspend fun downloadAttachmentFile(
+internal suspend fun downloadAttachmentFile(
     context: Context,
     attachment: Attachment,
     session: AuthSession,
@@ -365,7 +365,7 @@ private suspend fun downloadAttachmentFile(
     }
 }
 
-private fun openLocalFile(context: Context, file: File, mimeType: String) {
+internal fun openLocalFile(context: Context, file: File, mimeType: String) {
     runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
