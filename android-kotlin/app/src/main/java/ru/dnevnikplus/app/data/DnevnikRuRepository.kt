@@ -318,7 +318,37 @@ object DnevnikRuRepository {
         } else {
             emptyMap()
         }
-        val homework = rawHomework.map { item ->
+        val roomByLessonId = if (cookies.isNotBlank() && schoolId.isNotBlank()) {
+            fetchLessonRooms(
+                personId = personId.toString(),
+                schoolId = schoolId,
+                cookies = cookies,
+            )
+        } else {
+            emptyMap()
+        }
+        val existingHwLessonIds = rawHomework.mapNotNull { it.lessonId }.toSet()
+        val extraHomeworkFromLessons = baseSchedule.flatMap { day ->
+            day.lessons.mapNotNull { l ->
+                val files = lessonFilesMap[l.id].orEmpty()
+                if (files.isEmpty() || l.id in existingHwLessonIds) {
+                    null
+                } else {
+                    HomeworkItem(
+                        id = "lesson-hw-${l.id}",
+                        subject = l.subject,
+                        dateAssigned = day.date,
+                        dueDate = day.date,
+                        text = l.homeworkSummary?.takeIf { it.isNotBlank() } ?: (l.topic ?: "Материалы урока"),
+                        isCompleted = false,
+                        attachments = files,
+                        lessonId = l.id,
+                        topic = l.topic,
+                    )
+                }
+            }
+        }
+        val homework = (rawHomework.map { item ->
             val extra = item.lessonId?.let { lessonFilesMap[it] }.orEmpty()
             if (extra.isEmpty()) {
                 item
@@ -327,17 +357,18 @@ object DnevnikRuRepository {
                 val merged = item.attachments + extra.filter { it.url !in existingUrls }
                 item.copy(attachments = merged)
             }
-        }
+        } + extraHomeworkFromLessons).sortedByDescending { it.dueDate }
         val schedule = baseSchedule.map { day ->
             day.copy(
                 lessons = day.lessons.map { l ->
                     val extra = lessonFilesMap[l.id].orEmpty()
+                    val resolvedRoom = roomByLessonId[l.id]?.takeIf { it.isNotBlank() } ?: l.room
                     if (extra.isEmpty()) {
-                        l
+                        l.copy(room = resolvedRoom)
                     } else {
                         val existingUrls = l.attachments.map { it.url }.toSet()
                         val merged = l.attachments + extra.filter { it.url !in existingUrls }
-                        l.copy(hasAttachments = true, attachments = merged)
+                        l.copy(room = resolvedRoom, hasAttachments = true, attachments = merged)
                     }
                 },
             )
@@ -561,6 +592,51 @@ object DnevnikRuRepository {
             )
         }
         return result
+    }
+
+    private fun fetchLessonRooms(
+        personId: String,
+        schoolId: String,
+        cookies: String,
+    ): Map<String, String> {
+        return runCatching {
+            val conn = (URL("https://dnevnik.ru/userfeed").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Cookie", cookies)
+                connectTimeout = 8_000
+                readTimeout = 8_000
+            }
+            val loc = conn.getHeaderField("Location").orEmpty()
+            conn.disconnect()
+            val regionMatch = Regex("/r/([^/]+)").find(loc)?.groupValues?.getOrNull(1) ?: return@runCatching emptyMap()
+
+            val nowSec = System.currentTimeMillis() / 1000L
+            val startSec = nowSec - 14L * 86400L
+            val endSec = nowSec + 21L * 86400L
+            val raw = httpGet(
+                "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
+                cookies,
+                null,
+            )
+            val root = JSONObject(raw)
+            val days = root.optJSONArray("days") ?: return@runCatching emptyMap()
+            val map = mutableMapOf<String, String>()
+            for (i in 0 until days.length()) {
+                val d = days.optJSONObject(i) ?: continue
+                val lessons = d.optJSONArray("lessons") ?: continue
+                for (j in 0 until lessons.length()) {
+                    val l = lessons.optJSONObject(j) ?: continue
+                    val lid = l.optString("id")
+                    val place = l.optString("place").trim()
+                    if (lid.isNotBlank() && place.isNotBlank()) {
+                        map[lid] = place
+                    }
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
     }
 
     private fun resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String): String {

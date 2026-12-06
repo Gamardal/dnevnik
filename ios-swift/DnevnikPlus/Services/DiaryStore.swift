@@ -370,13 +370,41 @@ final class DiaryStore: ObservableObject {
         let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId } + recentLessonIds))
         let cookies = currentSession.cookies ?? ""
         let lessonFilesMap: [String: [Attachment]]
-        if !cookies.isEmpty && !schoolId.isEmpty && !lessonIds.isEmpty {
-            lessonFilesMap = await fetchLessonAttachments(schoolId: schoolId, lessonIds: lessonIds, cookies: cookies)
+        let roomByLessonId: [String: String]
+        if !cookies.isEmpty && !schoolId.isEmpty {
+            async let filesTask = lessonIds.isEmpty ? [:] : fetchLessonAttachments(schoolId: schoolId, lessonIds: lessonIds, cookies: cookies)
+            async let roomsTask = fetchLessonRooms(personId: personId, schoolId: schoolId, cookies: cookies)
+            lessonFilesMap = await filesTask
+            roomByLessonId = await roomsTask
         } else {
             lessonFilesMap = [:]
+            roomByLessonId = [:]
         }
 
-        let parsedHomework = rawHomework.map { item -> HomeworkItem in
+        let existingHwLessonIds = Set(rawHomework.compactMap { $0.lessonId })
+        var extraHomeworkFromLessons: [HomeworkItem] = []
+        for day in baseSchedule {
+            for l in day.lessons {
+                if let files = lessonFilesMap[l.id], !files.isEmpty, !existingHwLessonIds.contains(l.id) {
+                    extraHomeworkFromLessons.append(
+                        HomeworkItem(
+                            id: "lesson-hw-\(l.id)",
+                            subject: l.subject,
+                            dateAssigned: day.date,
+                            dueDate: day.date,
+                            text: (l.homeworkSummary?.isEmpty == false ? l.homeworkSummary : nil) ?? l.topic ?? "Материалы урока",
+                            teacher: l.teacher.isEmpty ? nil : l.teacher,
+                            isCompleted: false,
+                            attachments: files,
+                            lessonId: l.id,
+                            topic: l.topic
+                        )
+                    )
+                }
+            }
+        }
+
+        let parsedHomework = (rawHomework.map { item -> HomeworkItem in
             guard let lid = item.lessonId, let extra = lessonFilesMap[lid], !extra.isEmpty else {
                 return item
             }
@@ -394,7 +422,7 @@ final class DiaryStore: ObservableObject {
                 lessonId: item.lessonId,
                 topic: item.topic
             )
-        }
+        } + extraHomeworkFromLessons).sorted { $0.dueDate > $1.dueDate }
 
         let parsedSchedule = baseSchedule.map { day in
             DaySchedule(
@@ -403,7 +431,7 @@ final class DiaryStore: ObservableObject {
                 shortDay: day.shortDay,
                 lessons: day.lessons.map { l in
                     let extra = lessonFilesMap[l.id] ?? []
-                    if extra.isEmpty { return l }
+                    let resolvedRoom = roomByLessonId[l.id].flatMap { $0.isEmpty ? nil : $0 } ?? l.room
                     let existingUrls = Set(l.attachments.map(\.url))
                     let merged = l.attachments + extra.filter { !existingUrls.contains($0.url) }
                     return Lesson(
@@ -412,11 +440,11 @@ final class DiaryStore: ObservableObject {
                         startTime: l.startTime,
                         endTime: l.endTime,
                         subject: l.subject,
-                        room: l.room,
+                        room: resolvedRoom,
                         teacher: l.teacher,
                         topic: l.topic,
                         homeworkSummary: l.homeworkSummary,
-                        hasAttachments: true,
+                        hasAttachments: l.hasAttachments || !merged.isEmpty,
                         attachments: merged,
                         grades: l.grades
                     )
@@ -425,7 +453,7 @@ final class DiaryStore: ObservableObject {
         }
 
         self.grades = parsedGrades
-        self.homework = parsedHomework.sorted { $0.dueDate > $1.dueDate }
+        self.homework = parsedHomework
         self.schedule = parsedSchedule
         notifyAboutNewGrades(parsedGrades)
         syncWidgetData()
@@ -774,6 +802,48 @@ final class DiaryStore: ObservableObject {
                 topic: lessonTopicById[lid]
             )
         }
+    }
+
+    private func fetchLessonRooms(personId: String, schoolId: String, cookies: String) async -> [String: String] {
+        guard let feedUrl = URL(string: "https://dnevnik.ru/userfeed") else { return [:] }
+        var feedReq = URLRequest(url: feedUrl)
+        feedReq.timeoutInterval = 8
+        feedReq.setValue(cookies, forHTTPHeaderField: "Cookie")
+        feedReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        guard let (_, resp) = try? await URLSession.shared.data(for: feedReq),
+              let finalUrl = resp.url?.absoluteString,
+              let range = finalUrl.range(of: "/r/[^/]+", options: .regularExpression) else {
+            return [:]
+        }
+        let regionPrefix = String(finalUrl[range])
+        let nowSec = Int(Date().timeIntervalSince1970)
+        let startSec = nowSec - 14 * 86400
+        let endSec = nowSec + 21 * 86400
+        guard let diaryUrl = URL(string: "https://dnevnik.ru\(regionPrefix)/api/v2/marks/diary?personId=\(personId)&schoolId=\(schoolId)&startDate=\(startSec)&finishDate=\(endSec)") else {
+            return [:]
+        }
+        var req = URLRequest(url: diaryUrl)
+        req.timeoutInterval = 10
+        req.setValue(cookies, forHTTPHeaderField: "Cookie")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let days = root["days"] as? [[String: Any]] else {
+            return [:]
+        }
+        var map: [String: String] = [:]
+        for d in days {
+            let lessons = d["lessons"] as? [[String: Any]] ?? []
+            for l in lessons {
+                if let lid = l["id"] as? String,
+                   let place = (l["place"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !lid.isEmpty, !place.isEmpty {
+                    map[lid] = place
+                }
+            }
+        }
+        return map
     }
 
     private func resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String) async -> String {
