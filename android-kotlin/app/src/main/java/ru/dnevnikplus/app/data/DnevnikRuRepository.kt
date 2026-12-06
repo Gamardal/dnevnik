@@ -1,0 +1,282 @@
+package ru.dnevnikplus.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import ru.dnevnikplus.app.model.Attachment
+import ru.dnevnikplus.app.model.AuthSession
+import ru.dnevnikplus.app.model.DaySchedule
+import ru.dnevnikplus.app.model.Grade
+import ru.dnevnikplus.app.model.HomeworkItem
+import ru.dnevnikplus.app.model.Lesson
+import ru.dnevnikplus.app.model.RegionSystemId
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
+
+data class LiveLoadResult(
+    val snapshot: DiarySnapshot,
+    val studentName: String? = null,
+    val schoolName: String? = null,
+    val className: String? = null,
+    val errorMessage: String? = null,
+)
+
+object DnevnikRuRepository {
+
+    suspend fun fetchLive(session: AuthSession): LiveLoadResult = withContext(Dispatchers.IO) {
+        if (session.isDemo || session.systemId == RegionSystemId.DEMO) {
+            return@withContext LiveLoadResult(snapshot = DemoData.build())
+        }
+
+        val bearerToken = extractBearerToken(session)
+        val cookies = session.cookies.orEmpty()
+
+        if (bearerToken.isNullOrBlank() && cookies.isBlank()) {
+            return@withContext LiveLoadResult(
+                snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                errorMessage = "Не получены cookies/токен от Госуслуг. Попробуйте войти ещё раз и нажать «Я уже вошёл» уже после открытия ленты дневника.",
+            )
+        }
+
+        try {
+            if (!bearerToken.isNullOrBlank()) {
+                val apiResult = fetchViaDnevnikApiV2(bearerToken, cookies)
+                if (apiResult != null) return@withContext apiResult
+            }
+
+            // Fallback: fetch authenticated HTML pages with session cookies
+            val html = httpGet("https://dnevnik.ru/userfeed", cookies, bearerToken)
+            val parsedName = Regex("class=\"user-name[^\"]*\"[^>]*>([^<]+)<")
+                .find(html)?.groupValues?.getOrNull(1)?.trim()
+
+            return@withContext LiveLoadResult(
+                snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                studentName = parsedName ?: session.studentName,
+                errorMessage = "Вход через Госуслуги выполнен (${session.regionName}), но API Дневник.ру не выдал токен (a_t) для мобильного клиента. Попробуйте обновить или войти заново.",
+            )
+        } catch (e: Exception) {
+            return@withContext LiveLoadResult(
+                snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                errorMessage = "Ошибка загрузки данных (${session.regionName}): ${e.message ?: "нет связи"}",
+            )
+        }
+    }
+
+    private fun extractBearerToken(session: AuthSession): String? {
+        if (!session.accessToken.isNullOrBlank()) return session.accessToken
+        val cookies = session.cookies ?: return null
+        val match = Regex("(?:^|;\\s*)(?:a_t|t0|access_token)=([^;]+)").find(cookies)
+        return match?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun fetchViaDnevnikApiV2(token: String, cookies: String): LiveLoadResult? {
+        val meRaw = runCatching {
+            httpGet("https://api.dnevnik.ru/v2/users/me", cookies, token)
+        }.getOrNull() ?: return null
+
+        val me = runCatching { JSONObject(meRaw) }.getOrNull() ?: return null
+        val personId = me.optLong("personId", 0L)
+        if (personId == 0L) return null
+
+        val fullName = listOfNotNull(
+            me.optString("lastName").takeIf { it.isNotBlank() },
+            me.optString("firstName").takeIf { it.isNotBlank() },
+        ).joinToString(" ").ifBlank { me.optString("shortName", "Ученик") }
+
+        val membershipsRaw = httpGet(
+            "https://api.dnevnik.ru/v2/persons/$personId/school-memberships",
+            cookies,
+            token,
+        )
+        val memberships = JSONArray(membershipsRaw)
+        val firstMembership = memberships.optJSONObject(0) ?: return LiveLoadResult(
+            snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+            studentName = fullName,
+            errorMessage = "Профиль найден ($fullName), но не найдена привязка к школе.",
+        )
+
+        val schoolName = firstMembership.optJSONObject("school")?.optString("name") ?: "Школа"
+        val groupObj = firstMembership.optJSONObject("group")
+        val groupId = groupObj?.optLong("id", 0L) ?: 0L
+        val className = groupObj?.optString("name") ?: "Класс"
+
+        val monday = LocalDate.now().with(DayOfWeek.MONDAY)
+        val saturday = monday.plusDays(5)
+
+        val marksRaw = runCatching {
+            httpGet(
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$monday/$saturday",
+                cookies,
+                token,
+            )
+        }.getOrNull()
+
+        val lessonsRaw = runCatching {
+            httpGet(
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/lessons/$monday/$saturday",
+                cookies,
+                token,
+            )
+        }.getOrNull()
+
+        val homeworksRaw = runCatching {
+            httpGet(
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/homeworks?startDate=$monday&endDate=$saturday",
+                cookies,
+                token,
+            )
+        }.getOrNull()
+
+        val grades = parseMarks(marksRaw)
+        val homework = parseHomeworks(homeworksRaw)
+        val schedule = parseLessons(lessonsRaw, monday, grades)
+
+        return LiveLoadResult(
+            snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework),
+            studentName = fullName,
+            schoolName = schoolName,
+            className = className,
+        )
+    }
+
+    private fun parseMarks(raw: String?): List<Grade> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val result = mutableListOf<Grade>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val value = obj.optString("textValue").toIntOrNull() ?: obj.optInt("value", 0)
+            if (value !in 1..5) continue
+            val subject = obj.optJSONObject("subject")?.optString("name")
+                ?: obj.optString("subjectName", "Предмет")
+            val date = obj.optString("date", "").take(10)
+            val reason = obj.optString("workTypeName").ifBlank {
+                obj.optString("reason", "Оценка за урок")
+            }
+            val weight = obj.optInt("weight", 1).coerceIn(1, 5)
+            val weightLabel = when (weight) {
+                5 -> "Итоговая / КР"
+                4 -> "Контрольная"
+                3 -> "Важная работа"
+                2 -> "Повышенная"
+                else -> "Обычная"
+            }
+            result.add(
+                Grade(
+                    id = obj.optString("id", "m-$i"),
+                    subject = subject,
+                    value = value,
+                    date = date,
+                    reason = reason,
+                    weight = weight,
+                    weightLabel = weightLabel,
+                    comment = obj.optString("comment").takeIf { it.isNotBlank() },
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun parseHomeworks(raw: String?): List<HomeworkItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = runCatching {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("[")) JSONArray(trimmed)
+            else JSONObject(trimmed).optJSONArray("works") ?: JSONArray()
+        }.getOrNull() ?: return emptyList()
+
+        val result = mutableListOf<HomeworkItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val filesArr = obj.optJSONArray("files") ?: JSONArray()
+            val attachments = mutableListOf<Attachment>()
+            for (j in 0 until filesArr.length()) {
+                val f = filesArr.optJSONObject(j) ?: continue
+                attachments.add(
+                    Attachment(
+                        id = f.optString("id", "att-$i-$j"),
+                        name = f.optString("name", "Файл"),
+                        sizeLabel = "${(f.optLong("size", 1024L) / 1024L).coerceAtLeast(1)} КБ",
+                        mimeType = f.optString("mimeType", "application/octet-stream"),
+                        url = f.optString("downloadUrl").ifBlank { f.optString("url") },
+                    ),
+                )
+            }
+            result.add(
+                HomeworkItem(
+                    id = obj.optString("id", "hw-$i"),
+                    subject = obj.optJSONObject("subject")?.optString("name")
+                        ?: obj.optString("subjectName", "Предмет"),
+                    dateAssigned = obj.optString("sentDate", "").take(10),
+                    dueDate = obj.optString("targetDate", "").take(10),
+                    text = obj.optString("text", "Задание без описания"),
+                    isCompleted = obj.optBoolean("isDone", false),
+                    attachments = attachments,
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun parseLessons(raw: String?, monday: LocalDate, grades: List<Grade>): List<DaySchedule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val byDate = mutableMapOf<String, MutableList<Lesson>>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val date = obj.optString("date", "").take(10)
+            if (date.isBlank()) continue
+            val subject = obj.optJSONObject("subject")?.optString("name")
+                ?: obj.optString("subjectName", "Урок")
+            val list = byDate.getOrPut(date) { mutableListOf() }
+            list.add(
+                Lesson(
+                    id = obj.optString("id", "l-$i"),
+                    number = obj.optInt("number", list.size + 1),
+                    startTime = obj.optString("hours", "08:30").take(5),
+                    endTime = "09:15",
+                    subject = subject,
+                    room = obj.optString("place", "—"),
+                    teacher = obj.optString("teacherName", ""),
+                    topic = obj.optString("title").takeIf { it.isNotBlank() },
+                    grades = grades.filter { it.date == date && it.subject == subject },
+                ),
+            )
+        }
+
+        val ruLocale = Locale("ru")
+        return (0L..5L).mapNotNull { offset ->
+            val d = monday.plusDays(offset)
+            val iso = d.toString()
+            val lessons = byDate[iso]?.sortedBy { it.number } ?: return@mapNotNull null
+            val dayName = d.dayOfWeek.getDisplayName(TextStyle.FULL, ruLocale)
+                .replaceFirstChar { it.uppercase() }
+            val shortName = d.dayOfWeek.getDisplayName(TextStyle.SHORT, ruLocale)
+                .replaceFirstChar { it.uppercase() }
+            DaySchedule(date = iso, dayOfWeek = dayName, shortDay = shortName, lessons = lessons)
+        }
+    }
+
+    private fun httpGet(url: String, cookies: String, bearerToken: String?): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json, text/html")
+            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+            if (!bearerToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearerToken")
+            connectTimeout = 15_000
+            readTimeout = 20_000
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code")
+        }
+        return body
+    }
+}

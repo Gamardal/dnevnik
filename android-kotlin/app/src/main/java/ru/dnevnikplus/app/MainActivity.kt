@@ -4,7 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -13,8 +18,14 @@ import androidx.compose.material.icons.filled.Grade
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import ru.dnevnikplus.app.data.DemoData
+import ru.dnevnikplus.app.data.DiarySnapshot
+import ru.dnevnikplus.app.data.DnevnikRuRepository
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.model.RegionConfig
 import ru.dnevnikplus.app.model.RegionSystemId
@@ -46,8 +57,41 @@ private fun DnevnikPlusRoot() {
     var gosuslugiTarget by remember { mutableStateOf<Pair<RegionConfig, String>?>(null) }
     var activeTab by remember { mutableStateOf(MainTab.SCHEDULE) }
 
-    val snapshot = remember { DemoData.build() }
+    var snapshot by remember { mutableStateOf(DiarySnapshot(emptyList(), emptyList(), emptyList())) }
     var homework by remember { mutableStateOf(snapshot.homework) }
+    var isLoadingData by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun refreshSessionData(activeSession: AuthSession) {
+        scope.launch {
+            isLoadingData = true
+            loadError = null
+            if (activeSession.isDemo) {
+                val demo = DemoData.build()
+                snapshot = demo
+                homework = demo.homework
+            } else {
+                val res = DnevnikRuRepository.fetchLive(activeSession)
+                snapshot = res.snapshot
+                homework = res.snapshot.homework
+                loadError = res.errorMessage
+                if (!res.studentName.isNullOrBlank()) {
+                    session = activeSession.copy(
+                        studentName = res.studentName,
+                        schoolName = res.schoolName ?: activeSession.schoolName,
+                        className = res.className ?: activeSession.className,
+                    )
+                }
+            }
+            isLoadingData = false
+        }
+    }
+
+    LaunchedEffect(session?.systemId, session?.isDemo, session?.cookies, session?.accessToken) {
+        val active = session ?: return@LaunchedEffect
+        refreshSessionData(active)
+    }
 
     when {
         gosuslugiTarget != null -> {
@@ -111,31 +155,61 @@ private fun DnevnikPlusRoot() {
                     }
                 },
             ) { innerPadding ->
-                Box(modifier = Modifier.padding(innerPadding)) {
-                    when (activeTab) {
-                        MainTab.SCHEDULE -> ScheduleScreen(
-                            session = activeSession,
-                            schedule = snapshot.schedule,
-                            onOpenGrades = { activeTab = MainTab.GRADES },
-                            onOpenHomework = { activeTab = MainTab.HOMEWORK },
-                        )
-                        MainTab.GRADES -> GradesScreen(grades = snapshot.grades)
-                        MainTab.HOMEWORK -> HomeworkScreen(
-                            session = activeSession,
-                            homework = homework,
-                            onToggleCompleted = { hwId ->
-                                homework = homework.map {
-                                    if (it.id == hwId) it.copy(isCompleted = !it.isCompleted) else it
+                Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+                    if (isLoadingData) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (!loadError.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = loadError!!,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                TextButton(onClick = { refreshSessionData(activeSession) }) {
+                                    Text("Обновить")
                                 }
-                            },
-                        )
-                        MainTab.PROFILE -> ProfileScreen(
-                            session = activeSession,
-                            onLogout = {
-                                session = null
-                                activeTab = MainTab.SCHEDULE
-                            },
-                        )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (activeTab) {
+                            MainTab.SCHEDULE -> ScheduleScreen(
+                                session = activeSession,
+                                schedule = snapshot.schedule,
+                                onOpenGrades = { activeTab = MainTab.GRADES },
+                                onOpenHomework = { activeTab = MainTab.HOMEWORK },
+                            )
+                            MainTab.GRADES -> GradesScreen(grades = snapshot.grades)
+                            MainTab.HOMEWORK -> HomeworkScreen(
+                                session = activeSession,
+                                homework = homework,
+                                onToggleCompleted = { hwId ->
+                                    homework = homework.map {
+                                        if (it.id == hwId) it.copy(isCompleted = !it.isCompleted) else it
+                                    }
+                                },
+                            )
+                            MainTab.PROFILE -> ProfileScreen(
+                                session = activeSession,
+                                onLogout = {
+                                    session = null
+                                    snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())
+                                    homework = emptyList()
+                                    loadError = null
+                                    activeTab = MainTab.SCHEDULE
+                                },
+                            )
+                        }
                     }
                 }
             }

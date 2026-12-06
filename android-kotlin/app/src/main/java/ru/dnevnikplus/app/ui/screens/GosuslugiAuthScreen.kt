@@ -56,14 +56,29 @@ fun GosuslugiAuthScreen(
     fun finishCapture(url: String, token: String?) {
         if (captured) return
         captured = true
-        val cookies = CookieManager.getInstance().getCookie(url)
+        val cm = CookieManager.getInstance()
+        val cookieDomains = listOf(
+            url,
+            "https://dnevnik.ru",
+            "https://schools.dnevnik.ru",
+            "https://children.dnevnik.ru",
+            "https://api.dnevnik.ru",
+            region.portalUrl,
+        ).distinct()
+        val mergedCookies = cookieDomains
+            .mapNotNull { cm.getCookie(it) }
+            .flatMap { it.split(";") }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString("; ")
         onAuthenticated(
             AuthSession(
                 systemId = region.id,
                 regionName = region.name,
                 serverUrl = customServerUrl.ifBlank { region.portalUrl },
                 accessToken = token?.takeIf { it.isNotBlank() },
-                cookies = cookies,
+                cookies = mergedCookies.ifBlank { null },
                 studentName = "Ученик (Госуслуги)",
                 schoolName = region.name,
                 className = "Профиль ЕСИА",

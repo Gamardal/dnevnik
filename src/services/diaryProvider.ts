@@ -67,14 +67,20 @@ class RegionalDiaryProvider implements DiaryProvider {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'ошибка сети';
-      const fallback = buildDemoData();
       return {
-        ...fallback,
-        notice: `Сессия Госуслуг сохранена (${session.regionName}), но региональный API недоступен (${reason}). Показан предпросмотр структуры данных.`,
+        schedule: [],
+        grades: [],
+        homework: [],
+        notice: `Сессия Госуслуг сохранена (${session.regionName}), но не удалось загрузить данные (${reason}). Нажмите «Обновить» или войдите заново.`,
       };
     }
 
-    return buildDemoData();
+    return {
+      schedule: [],
+      grades: [],
+      homework: [],
+      notice: `Подключено к ${session.regionName}.`,
+    };
   }
 }
 
