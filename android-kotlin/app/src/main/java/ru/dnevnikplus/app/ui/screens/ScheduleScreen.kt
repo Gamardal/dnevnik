@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,12 @@ fun ScheduleScreen(
             ?: schedule.indexOfFirst { it.date >= todayIso }.takeIf { it >= 0 }
             ?: (schedule.size - 1).coerceAtLeast(0)
         mutableIntStateOf(idx)
+    }
+    val dayListState = rememberLazyListState()
+    LaunchedEffect(selectedDayIndex, schedule.size) {
+        if (schedule.isNotEmpty() && selectedDayIndex in schedule.indices) {
+            dayListState.animateScrollToItem(selectedDayIndex)
+        }
     }
     val activeDay = schedule.getOrNull(selectedDayIndex)
 
@@ -105,6 +112,7 @@ fun ScheduleScreen(
         }
 
         LazyRow(
+            state = dayListState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

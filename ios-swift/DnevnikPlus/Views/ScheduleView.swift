@@ -52,33 +52,42 @@ struct ScheduleView: View {
                         .padding(.horizontal)
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Array(store.schedule.enumerated()), id: \.element.id) { index, day in
-                                let isSelected = index == selectedIndex
-                                let hasGrades = day.lessons.contains { !$0.grades.isEmpty }
-                                Button {
-                                    selectedIndex = index
-                                } label: {
-                                    VStack(spacing: 2) {
-                                        Text(day.shortDay)
-                                            .font(.caption.bold())
-                                            .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
-                                        Text(String(day.date.suffix(2)))
-                                            .font(.title3.bold())
-                                            .foregroundStyle(isSelected ? .white : .primary)
-                                        Circle()
-                                            .fill(hasGrades ? (isSelected ? Color.white : Color.green) : Color.clear)
-                                            .frame(width: 5, height: 5)
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(store.schedule.enumerated()), id: \.element.id) { index, day in
+                                    let isSelected = index == selectedIndex
+                                    let hasGrades = day.lessons.contains { !$0.grades.isEmpty }
+                                    Button {
+                                        selectedIndex = index
+                                    } label: {
+                                        VStack(spacing: 2) {
+                                            Text(day.shortDay)
+                                                .font(.caption.bold())
+                                                .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                                            Text(String(day.date.suffix(2)))
+                                                .font(.title3.bold())
+                                                .foregroundStyle(isSelected ? .white : .primary)
+                                            Circle()
+                                                .fill(hasGrades ? (isSelected ? Color.white : Color.green) : Color.clear)
+                                                .frame(width: 5, height: 5)
+                                        }
+                                        .frame(width: 56, height: 68)
+                                        .background(isSelected ? Color.blue : Color(.secondarySystemGroupedBackground))
+                                        .clipShape(RoundedRectangle(cornerRadius: 16))
                                     }
-                                    .frame(width: 56, height: 68)
-                                    .background(isSelected ? Color.blue : Color(.secondarySystemGroupedBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    .buttonStyle(.plain)
+                                    .id(index)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.horizontal)
                         }
-                        .padding(.horizontal)
+                        .onChange(of: selectedIndex) { newIdx in
+                            withAnimation { proxy.scrollTo(newIdx, anchor: .center) }
+                        }
+                        .onAppear {
+                            proxy.scrollTo(selectedIndex, anchor: .center)
+                        }
                     }
 
                     if store.isLoadingData {
