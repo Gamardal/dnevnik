@@ -202,6 +202,12 @@ fun GosuslugiAuthScreen(
                                     "(function(){ var t = localStorage.getItem('access_token') || localStorage.getItem('token') || ''; DnevnikBridge.onToken(t); })();",
                                     null,
                                 )
+                            } else if (pageUrl.contains("login.dnevnik.ru/oauth2", ignoreCase = true)) {
+                                // Fallback to standard Dnevnik.ru login if OAuth2 client_id is restricted
+                                view?.evaluateJavascript(
+                                    "(function(){ if(document.body && document.body.innerText.indexOf('не разрешенные') !== -1){ window.location.href='https://login.dnevnik.ru/login'; } })();",
+                                    null,
+                                )
                             }
                         }
                     }
