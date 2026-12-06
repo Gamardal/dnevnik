@@ -248,13 +248,6 @@ private struct LivePortalSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: DiaryStore
 
-    private var activeDay: DaySchedule? {
-        guard store.schedule.indices.contains(selectedIndex) else {
-            return store.schedule.first
-        }
-        return store.schedule[selectedIndex]
-    }
-
     var body: some View {
         NavigationStack {
             PortalWebView(url: URL(string: store.session?.serverUrl ?? "https://dnevnik.ru/userfeed") ?? URL(string: "https://dnevnik.ru/userfeed")!)
