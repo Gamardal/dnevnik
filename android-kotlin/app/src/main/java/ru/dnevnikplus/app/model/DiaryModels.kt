@@ -73,6 +73,8 @@ data class HomeworkItem(
     val teacher: String? = null,
     val isCompleted: Boolean,
     val attachments: List<Attachment> = emptyList(),
+    val lessonId: String? = null,
+    val topic: String? = null,
 )
 
 data class Lesson(

@@ -25,7 +25,7 @@ struct GradesView: View {
     }
 
     private var overallWeighted: Double {
-        GradeUtils.calculateWeightedAverage(visibleGrades)
+        GradeUtils.calculateWeightedAverage(selectedTab == 0 ? visibleGrades : store.grades)
     }
 
     private var sortedGrades: [Grade] {
@@ -33,28 +33,38 @@ struct GradesView: View {
     }
 
     private var summaries: [SubjectSummary] {
-        GradeUtils.groupBySubject(visibleGrades, allSubjects: store.allSubjects)
+        GradeUtils.groupBySubject(store.grades, allSubjects: store.allSubjects)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
                 HStack {
-                    Button {
-                        showAllMonths.toggle()
-                    } label: {
-                        Label(
-                            showAllMonths ? "Весь семестр" : currentMonthName,
-                            systemImage: showAllMonths ? "calendar" : "calendar.circle.fill"
-                        )
-                        .font(.caption.bold())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(showAllMonths ? Color.secondary.opacity(0.14) : Color.blue.opacity(0.12))
-                        .foregroundStyle(showAllMonths ? Color.primary : Color.blue)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    if selectedTab == 0 {
+                        Button {
+                            showAllMonths.toggle()
+                        } label: {
+                            Label(
+                                showAllMonths ? "Весь семестр" : currentMonthName,
+                                systemImage: showAllMonths ? "calendar" : "calendar.circle.fill"
+                            )
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(showAllMonths ? Color.secondary.opacity(0.14) : Color.blue.opacity(0.12))
+                            .foregroundStyle(showAllMonths ? Color.primary : Color.blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Label("За весь семестр", systemImage: "calendar")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.secondary.opacity(0.12))
+                            .foregroundStyle(.secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
 
                     Spacer()
 

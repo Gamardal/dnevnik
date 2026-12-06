@@ -110,6 +110,9 @@ final class DiaryStore: ObservableObject {
             if let token = session?.accessToken {
                 request.setValue(token, forHTTPHeaderField: "Access-Token")
             }
+            if let cookies = session?.cookies, !cookies.isEmpty {
+                request.setValue(cookies, forHTTPHeaderField: "Cookie")
+            }
             let (tempURL, _) = try await URLSession.shared.download(for: request)
             if FileManager.default.fileExists(atPath: destURL.path) {
                 try FileManager.default.removeItem(at: destURL)
@@ -300,11 +303,16 @@ final class DiaryStore: ObservableObject {
         let bellMap = parseTimetable(ttData)
 
         var lessonSubjectById: [String: String] = [:]
+        var lessonTopicById: [String: String] = [:]
         var workInfoById: [String: (type: String, text: String)] = [:]
         for l in lessonsArr {
             let lid = (l["id_str"] as? String) ?? (l["id"] as? NSNumber)?.stringValue ?? ""
             let subj = (l["subject"] as? [String: Any])?["name"] as? String ?? "Предмет"
-            if !lid.isEmpty { lessonSubjectById[lid] = subj }
+            let title = (l["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !lid.isEmpty {
+                lessonSubjectById[lid] = subj
+                if !title.isEmpty { lessonTopicById[lid] = title }
+            }
             let works = l["works"] as? [[String: Any]] ?? []
             for w in works {
                 let wid = (w["id_str"] as? String) ?? (w["id"] as? NSNumber)?.stringValue ?? ""
@@ -315,8 +323,61 @@ final class DiaryStore: ObservableObject {
         }
 
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById)
-        let parsedHomework = parseHomeworks(hwData)
-        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
+        let rawHomework = parseHomeworks(hwData, lessonTopicById: lessonTopicById)
+        let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId }))
+        let cookies = currentSession.cookies ?? ""
+        let lessonFilesMap: [String: [Attachment]]
+        if !cookies.isEmpty && !schoolId.isEmpty && !lessonIds.isEmpty {
+            lessonFilesMap = await fetchLessonAttachments(schoolId: schoolId, lessonIds: lessonIds, cookies: cookies)
+        } else {
+            lessonFilesMap = [:]
+        }
+
+        let parsedHomework = rawHomework.map { item -> HomeworkItem in
+            guard let lid = item.lessonId, let extra = lessonFilesMap[lid], !extra.isEmpty else {
+                return item
+            }
+            let existingUrls = Set(item.attachments.map(\.url))
+            let merged = item.attachments + extra.filter { !existingUrls.contains($0.url) }
+            return HomeworkItem(
+                id: item.id,
+                subject: item.subject,
+                dateAssigned: item.dateAssigned,
+                dueDate: item.dueDate,
+                text: item.text,
+                teacher: item.teacher,
+                isCompleted: item.isCompleted,
+                attachments: merged,
+                lessonId: item.lessonId,
+                topic: item.topic
+            )
+        }
+
+        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap).map { day in
+            DaySchedule(
+                date: day.date,
+                dayOfWeek: day.dayOfWeek,
+                shortDay: day.shortDay,
+                lessons: day.lessons.map { l in
+                    if !l.hasAttachments, let extra = lessonFilesMap[l.id], !extra.isEmpty {
+                        return Lesson(
+                            id: l.id,
+                            number: l.number,
+                            startTime: l.startTime,
+                            endTime: l.endTime,
+                            subject: l.subject,
+                            room: l.room,
+                            teacher: l.teacher,
+                            topic: l.topic,
+                            homeworkSummary: l.homeworkSummary,
+                            hasAttachments: true,
+                            grades: l.grades
+                        )
+                    }
+                    return l
+                }
+            )
+        }
 
         self.grades = parsedGrades
         self.homework = parsedHomework.sorted { $0.dueDate > $1.dueDate }
@@ -407,6 +468,7 @@ final class DiaryStore: ObservableObject {
             let subject: String
             let startTime: String
             let endTime: String
+            let room: String
         }
         struct WidgetDayDTO: Codable {
             let date: String
@@ -420,13 +482,13 @@ final class DiaryStore: ObservableObject {
 
         let upcomingDays = schedule
             .filter { $0.date >= today && !$0.lessons.isEmpty }
-            .prefix(7)
+            .prefix(14)
             .map { day in
                 WidgetDayDTO(
                     date: day.date,
                     dayTitle: day.dayOfWeek,
                     lessons: day.lessons.map {
-                        WidgetLessonDTO(subject: $0.subject, startTime: $0.startTime, endTime: $0.endTime)
+                        WidgetLessonDTO(subject: $0.subject, startTime: $0.startTime, endTime: $0.endTime, room: $0.room)
                     }
                 )
             }
@@ -586,7 +648,7 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func parseHomeworks(_ data: Data?) -> [HomeworkItem] {
+    private func parseHomeworks(_ data: Data?, lessonTopicById: [String: String] = [:]) -> [HomeworkItem] {
         guard let data,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
 
@@ -662,9 +724,67 @@ final class DiaryStore: ObservableObject {
                 text: (obj["text"] as? String) ?? "Задание без описания",
                 teacher: nil,
                 isCompleted: obj["isDone"] as? Bool ?? false,
-                attachments: attachments
+                attachments: attachments,
+                lessonId: lid.isEmpty ? nil : lid,
+                topic: lessonTopicById[lid]
             )
         }
+    }
+
+    private func fetchLessonAttachments(schoolId: String, lessonIds: [String], cookies: String) async -> [String: [Attachment]] {
+        let pattern = #"<a[^>]+href="(https://[^"]*csdnevnik\.ru/[^"]+)"[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else {
+            return [:]
+        }
+
+        var result: [String: [Attachment]] = [:]
+        let batchSize = 10
+        var idx = 0
+        while idx < lessonIds.count {
+            let end = min(idx + batchSize, lessonIds.count)
+            let chunk = Array(lessonIds[idx..<end])
+            await withTaskGroup(of: (String, [Attachment]).self) { group in
+                for lid in chunk {
+                    group.addTask {
+                        guard let url = URL(string: "https://schools.dnevnik.ru/v2/lesson?school=\(schoolId)&lesson=\(lid)") else {
+                            return (lid, [])
+                        }
+                        var req = URLRequest(url: url)
+                        req.timeoutInterval = 8
+                        req.setValue(cookies, forHTTPHeaderField: "Cookie")
+                        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+                        guard let (data, _) = try? await URLSession.shared.data(for: req),
+                              let html = String(data: data, encoding: .utf8) else {
+                            return (lid, [])
+                        }
+                        let nsHtml = html as NSString
+                        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHtml.length))
+                        let items: [Attachment] = matches.enumerated().map { mIdx, m in
+                            let fileUrl = nsHtml.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let rawName = nsHtml.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let extRaw = nsHtml.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let urlExt = URL(string: fileUrl)?.pathExtension.lowercased() ?? ""
+                            let ext = extRaw.isEmpty ? urlExt : extRaw
+                            let sizeLabel = nsHtml.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let finalName = (!ext.isEmpty && !rawName.lowercased().hasSuffix(".\(ext)")) ? "\(rawName).\(ext)" : rawName
+                            return Attachment(
+                                id: "lesson-\(lid)-\(mIdx)",
+                                name: finalName,
+                                sizeLabel: sizeLabel.isEmpty ? "Файл" : sizeLabel,
+                                mimeType: self.mimeTypeForExtension(ext),
+                                url: fileUrl
+                            )
+                        }
+                        return (lid, items)
+                    }
+                }
+                for await (lid, items) in group where !items.isEmpty {
+                    result[lid] = items
+                }
+            }
+            idx = end
+        }
+        return result
     }
 
     private func parseLessons(

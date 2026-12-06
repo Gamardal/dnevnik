@@ -45,9 +45,17 @@ import java.net.URL
 
 private enum class HwFilter(val label: String) {
     ALL("Все"),
-    PENDING("Осталось"),
+    ACTIVE("Актуальные"),
     FILES("С файлами"),
     DONE("Выполнено"),
+}
+
+private fun formatHwDateHeader(iso: String): String {
+    return runCatching {
+        val date = java.time.LocalDate.parse(iso)
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM, EE", java.util.Locale("ru"))
+        date.format(fmt).replaceFirstChar { it.uppercase() }
+    }.getOrDefault(iso.ifBlank { "Без срока" })
 }
 
 @Composable
@@ -59,12 +67,7 @@ fun HomeworkScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(HwFilter.ALL) }
-    var showAllMonths by remember { mutableStateOf(false) }
-    val currentMonthPrefix = remember { java.time.LocalDate.now().toString().take(7) }
-    val currentMonthName = remember {
-        java.time.LocalDate.now().month.getDisplayName(java.time.format.TextStyle.FULL_STANDALONE, java.util.Locale("ru"))
-            .replaceFirstChar { it.uppercase() }
-    }
+    val todayStr = remember { java.time.LocalDate.now().toString() }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
     var uploadingHwIds by remember { mutableStateOf(setOf<String>()) }
@@ -89,18 +92,18 @@ fun HomeworkScreen(
         }
     }
 
-    val filtered = remember(homework, filter, showAllMonths) {
-        val base = if (showAllMonths || filter == HwFilter.FILES) {
-            homework
-        } else {
-            homework.filter { it.dueDate.startsWith(currentMonthPrefix) || it.dateAssigned.startsWith(currentMonthPrefix) }
-        }
+    val filtered = remember(homework, filter, todayStr) {
         when (filter) {
-            HwFilter.ALL -> base
-            HwFilter.PENDING -> base.filter { !it.isCompleted }
-            HwFilter.FILES -> base.filter { it.attachments.isNotEmpty() }
-            HwFilter.DONE -> base.filter { it.isCompleted }
+            HwFilter.ALL -> homework
+            HwFilter.ACTIVE -> homework.filter { !it.isCompleted && (it.dueDate >= todayStr || it.dueDate.isBlank()) }
+            HwFilter.FILES -> homework.filter { it.attachments.isNotEmpty() }
+            HwFilter.DONE -> homework.filter { it.isCompleted }
         }
+    }
+    val grouped = remember(filtered) {
+        filtered.groupBy { it.dueDate.ifBlank { "Без срока" } }
+            .entries
+            .sortedByDescending { it.key }
     }
 
     Column(
@@ -126,13 +129,6 @@ fun HomeworkScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item {
-                FilterChip(
-                    selected = !showAllMonths,
-                    onClick = { showAllMonths = !showAllMonths },
-                    label = { Text(if (showAllMonths) "Весь семестр" else currentMonthName) },
-                )
-            }
             items(HwFilter.entries) { item ->
                 FilterChip(
                     selected = filter == item,
@@ -148,7 +144,17 @@ fun HomeworkScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(filtered, key = { it.id }) { item ->
+            grouped.forEach { (dateKey, dayItems) ->
+                item(key = "hdr-$dateKey") {
+                    Text(
+                        text = formatHwDateHeader(dateKey),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                    )
+                }
+                items(dayItems, key = { it.id }) { item ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -181,11 +187,13 @@ fun HomeworkScreen(
                                         fontWeight = FontWeight.Bold,
                                         textDecoration = if (item.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
                                     )
-                                    if (!item.teacher.isNullOrBlank()) {
+                                    if (!item.topic.isNullOrBlank()) {
                                         Text(
-                                            text = item.teacher,
+                                            text = item.topic,
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -322,6 +330,7 @@ fun HomeworkScreen(
                         }
                     }
                 }
+            }
             }
 
             item { Spacer(Modifier.height(12.dp)) }

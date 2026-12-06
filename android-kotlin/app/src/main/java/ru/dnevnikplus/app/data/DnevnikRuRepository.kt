@@ -1,6 +1,11 @@
 package ru.dnevnikplus.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -203,7 +208,7 @@ object DnevnikRuRepository {
         return runCatching { JSONObject(match) }.getOrNull()
     }
 
-    private fun fetchViaDnevnikApiV2(token: String, cookies: String): LiveLoadResult? {
+    private suspend fun fetchViaDnevnikApiV2(token: String, cookies: String): LiveLoadResult? {
         val meRaw = runCatching {
             httpGet("https://api.dnevnik.ru/v2/users/me", cookies, token)
         }.getOrNull() ?: return null
@@ -273,13 +278,18 @@ object DnevnikRuRepository {
 
         val bellMap = parseTimetable(ttRaw)
         val lessonSubjectById = mutableMapOf<String, String>()
+        val lessonTopicById = mutableMapOf<String, String>()
         val workInfoById = mutableMapOf<String, Pair<String, String>>()
         val lessonsArr = runCatching { JSONArray(lessonsRaw.orEmpty()) }.getOrNull() ?: JSONArray()
         for (i in 0 until lessonsArr.length()) {
             val l = lessonsArr.optJSONObject(i) ?: continue
             val lid = l.optString("id_str").ifBlank { l.optString("id") }
             val subj = l.optJSONObject("subject")?.optString("name") ?: "Предмет"
-            if (lid.isNotBlank()) lessonSubjectById[lid] = subj
+            val title = l.optString("title", "").trim()
+            if (lid.isNotBlank()) {
+                lessonSubjectById[lid] = subj
+                if (title.isNotBlank()) lessonTopicById[lid] = title
+            }
             val works = l.optJSONArray("works") ?: JSONArray()
             for (j in 0 until works.length()) {
                 val w = works.optJSONObject(j) ?: continue
@@ -291,8 +301,37 @@ object DnevnikRuRepository {
         }
 
         val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById)
-        val homework = parseHomeworks(homeworksRaw).sortedByDescending { it.dueDate }
-        val schedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
+        val rawHomework = parseHomeworks(homeworksRaw, lessonTopicById).sortedByDescending { it.dueDate }
+        val lessonFilesMap = if (cookies.isNotBlank() && schoolId.isNotBlank()) {
+            fetchLessonAttachments(
+                schoolId = schoolId,
+                lessonIds = rawHomework.mapNotNull { it.lessonId }.distinct(),
+                cookies = cookies,
+            )
+        } else {
+            emptyMap()
+        }
+        val homework = rawHomework.map { item ->
+            val extra = item.lessonId?.let { lessonFilesMap[it] }.orEmpty()
+            if (extra.isEmpty()) {
+                item
+            } else {
+                val existingUrls = item.attachments.map { it.url }.toSet()
+                val merged = item.attachments + extra.filter { it.url !in existingUrls }
+                item.copy(attachments = merged)
+            }
+        }
+        val schedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap).map { day ->
+            day.copy(
+                lessons = day.lessons.map { l ->
+                    if (!l.hasAttachments && lessonFilesMap[l.id]?.isNotEmpty() == true) {
+                        l.copy(hasAttachments = true)
+                    } else {
+                        l
+                    }
+                },
+            )
+        }
 
         return LiveLoadResult(
             snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework, allSubjects = allSubjects),
@@ -404,7 +443,10 @@ object DnevnikRuRepository {
         return result
     }
 
-    private fun parseHomeworks(raw: String?): List<HomeworkItem> {
+    private fun parseHomeworks(
+        raw: String?,
+        lessonTopicById: Map<String, String> = emptyMap(),
+    ): List<HomeworkItem> {
         if (raw.isNullOrBlank()) return emptyList()
         val trimmed = raw.trim()
         val root = if (trimmed.startsWith("{")) runCatching { JSONObject(trimmed) }.getOrNull() else null
@@ -503,10 +545,65 @@ object DnevnikRuRepository {
                     text = obj.optString("text", "Задание без описания"),
                     isCompleted = obj.optBoolean("isDone", false),
                     attachments = attachments,
+                    lessonId = lid.takeIf { it.isNotBlank() },
+                    topic = lessonTopicById[lid],
                 ),
             )
         }
         return result
+    }
+
+    private suspend fun fetchLessonAttachments(
+        schoolId: String,
+        lessonIds: List<String>,
+        cookies: String,
+    ): Map<String, List<Attachment>> = coroutineScope {
+        if (lessonIds.isEmpty()) return@coroutineScope emptyMap()
+        val semaphore = Semaphore(10)
+        val fileRegex = Regex(
+            """<a[^>]+href="(https://[^"]*csdnevnik\.ru/[^"]+)"[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        lessonIds.map { lid ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val found = runCatching {
+                        val html = httpGet(
+                            "https://schools.dnevnik.ru/v2/lesson?school=$schoolId&lesson=$lid",
+                            cookies,
+                            null,
+                        )
+                        fileRegex.findAll(html).mapIndexed { idx, m ->
+                            val url = m.groupValues[1].trim()
+                            val rawName = m.groupValues[2].trim()
+                            val ext = m.groupValues[3].trim().lowercase()
+                                .ifBlank { url.substringAfterLast('.', "").substringBefore('?').lowercase() }
+                            val sizeLabel = m.groupValues[4].trim().ifBlank { "Файл" }
+                            val finalName = if (ext.isNotBlank() && !rawName.lowercase().endsWith(".$ext")) {
+                                "$rawName.$ext"
+                            } else {
+                                rawName
+                            }
+                            val mime = when (ext) {
+                                "pdf" -> "application/pdf"
+                                "jpg", "jpeg" -> "image/jpeg"
+                                "png" -> "image/png"
+                                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                else -> "application/octet-stream"
+                            }
+                            Attachment(
+                                id = "lesson-$lid-$idx",
+                                name = finalName,
+                                sizeLabel = sizeLabel,
+                                mimeType = mime,
+                                url = url,
+                            )
+                        }.toList()
+                    }.getOrDefault(emptyList())
+                    lid to found
+                }
+            }
+        }.awaitAll().filter { it.second.isNotEmpty() }.toMap()
     }
 
     private fun parseLessons(

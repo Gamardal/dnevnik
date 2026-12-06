@@ -347,14 +347,44 @@ internal fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
     val isNextDay = (targetDay?.date ?: today) > today
     val dayTitle = (if (isNextDay) "След. • " else "") + (targetDay?.dayOfWeek ?: "Дневник+")
     val avg = GradeUtils.calculateWeightedAverage(snapshot.grades)
+    val avgStr = if (avg > 0) String.format(Locale.US, "%.2f", avg) else "—"
     val firstTime = listOfNotNull(firstLesson?.startTime, firstLesson?.endTime).filter { it.isNotBlank() }.joinToString(" – ")
     val detailsText = listOf(firstTime, extraLines).filter { it.isNotBlank() }.joinToString("\n")
+
+    val upcomingDays = snapshot.schedule.filter { it.date >= today && it.lessons.isNotEmpty() }.take(14)
+    val daysJson = org.json.JSONArray()
+    for (day in upcomingDays) {
+        val lessonsJson = org.json.JSONArray()
+        for (l in day.lessons) {
+            lessonsJson.put(
+                org.json.JSONObject().apply {
+                    put("number", l.number)
+                    put("subject", l.subject)
+                    put("startTime", l.startTime)
+                    put("endTime", l.endTime)
+                    put("room", l.room)
+                },
+            )
+        }
+        daysJson.put(
+            org.json.JSONObject().apply {
+                put("date", day.date)
+                put("dayTitle", day.dayOfWeek)
+                put("lessons", lessonsJson)
+            },
+        )
+    }
+    val payloadJson = org.json.JSONObject().apply {
+        put("avg", avgStr)
+        put("days", daysJson)
+    }.toString()
 
     context.getSharedPreferences("dnevnik_widget", Context.MODE_PRIVATE).edit()
         .putString("dayTitle", dayTitle)
         .putString("nextSubject", firstLesson?.subject ?: "Нет уроков")
         .putString("nextTime", detailsText)
-        .putString("avg", if (avg > 0) String.format(Locale.US, "%.2f", avg) else "—")
+        .putString("avg", avgStr)
+        .putString("payload_json", payloadJson)
         .apply()
 
     val manager = AppWidgetManager.getInstance(context)

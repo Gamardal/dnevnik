@@ -39,9 +39,11 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
         if (showAllMonths) grades else grades.filter { it.date.startsWith(currentMonthPrefix) }
     }
 
-    val overallWeighted = remember(visibleGrades) { GradeUtils.calculateWeightedAverage(visibleGrades) }
+    val overallWeighted = remember(visibleGrades, grades, selectedTab) {
+        GradeUtils.calculateWeightedAverage(if (selectedTab == 0) visibleGrades else grades)
+    }
     val sortedGrades = remember(visibleGrades) { visibleGrades.sortedByDescending { it.date } }
-    val summaries = remember(visibleGrades, allSubjects) { GradeUtils.groupBySubject(visibleGrades, allSubjects) }
+    val summaries = remember(grades, allSubjects) { GradeUtils.groupBySubject(grades, allSubjects) }
 
     Column(
         modifier = Modifier
@@ -62,11 +64,26 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(
-                    selected = !showAllMonths,
-                    onClick = { showAllMonths = !showAllMonths },
-                    label = { Text(if (showAllMonths) "Весь семестр" else currentMonthName, fontSize = 12.sp) },
-                )
+                if (selectedTab == 0) {
+                    FilterChip(
+                        selected = !showAllMonths,
+                        onClick = { showAllMonths = !showAllMonths },
+                        label = { Text(if (showAllMonths) "Весь семестр" else currentMonthName, fontSize = 12.sp) },
+                    )
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = "За семестр",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(12.dp),

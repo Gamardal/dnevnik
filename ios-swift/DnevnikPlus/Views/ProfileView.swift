@@ -56,6 +56,14 @@ struct ProfileView: View {
                     }
                 }
 
+                Section("О приложении") {
+                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.6"
+                    LabeledContent("Версия", value: "v\(version)")
+                    Link(destination: URL(string: "https://github.com/Gamardal/dnevnik/releases/latest")!) {
+                        Label("Проверить обновления (GitHub)", systemImage: "arrow.down.circle")
+                    }
+                }
+
                 Section {
                     Button(role: .destructive) {
                         store.logout()

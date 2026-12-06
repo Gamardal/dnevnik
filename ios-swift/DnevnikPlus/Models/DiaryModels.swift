@@ -77,6 +77,8 @@ struct HomeworkItem: Identifiable {
     let teacher: String?
     var isCompleted: Bool
     let attachments: [Attachment]
+    var lessonId: String? = nil
+    var topic: String? = nil
 }
 
 struct Lesson: Identifiable {

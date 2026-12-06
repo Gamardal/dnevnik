@@ -12,12 +12,25 @@ android {
         applicationId = "ru.dnevnikplus.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 6
+        versionName = "1.0.6"
+    }
+
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("dnevnik-signing.jks")
+            storePassword = "dnevnikplus123"
+            keyAlias = "dnevnikplus"
+            keyPassword = "dnevnikplus123"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

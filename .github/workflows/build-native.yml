@@ -57,8 +57,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen & ldid
+        run: brew install xcodegen ldid
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -76,10 +76,14 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package unsigned IPA
+      - name: Package IPA with entitlements (ldid)
         run: |
           mkdir -p build/Payload
           cp -r build/Build/Products/Release-iphoneos/DnevnikPlus.app build/Payload/
+          if [ -d build/Payload/DnevnikPlus.app/PlugIns/DnevnikWidget.appex ]; then
+            ldid -SDnevnikWidget/DnevnikWidget.entitlements build/Payload/DnevnikPlus.app/PlugIns/DnevnikWidget.appex/DnevnikWidget
+          fi
+          ldid -SDnevnikPlus/DnevnikPlus.entitlements build/Payload/DnevnikPlus.app/DnevnikPlus
           cd build && zip -r DnevnikPlus-iOS-unsigned.ipa Payload
 
       - name: Upload iOS IPA

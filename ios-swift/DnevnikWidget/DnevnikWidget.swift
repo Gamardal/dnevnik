@@ -6,6 +6,7 @@ struct SharedWidgetLesson: Codable {
     let subject: String
     let startTime: String
     let endTime: String
+    let room: String?
 }
 
 struct SharedWidgetDay: Codable {
@@ -24,6 +25,7 @@ struct DiaryWidgetEntry: TimelineEntry {
     let dayTitle: String
     let nextSubject: String
     let nextTime: String
+    let nextRoom: String
     let lessonsCount: Int
     let weightedAverage: String
     let extraLines: [String]
@@ -36,11 +38,12 @@ struct DiaryWidgetProvider: TimelineProvider {
         DiaryWidgetEntry(
             date: Date(),
             dayTitle: "Понедельник",
-            nextSubject: "ОАиП",
-            nextTime: "09:15 – 10:40",
+            nextSubject: "Классный час",
+            nextTime: "08:30 – 09:10",
+            nextRoom: "Каб. 17А",
             lessonsCount: 5,
-            weightedAverage: "4.02",
-            extraLines: ["10:50 ТВиМС", "13:05 УП ПМ.01"]
+            weightedAverage: "3.97",
+            extraLines: ["09:15 ОАиП", "10:50 ТВиМС", "13:05 УП ПМ.01", "14:40 Физкультура"]
         )
     }
 
@@ -98,6 +101,7 @@ struct DiaryWidgetProvider: TimelineProvider {
                     dayTitle: dayTitle,
                     nextSubject: nextSubject,
                     nextTime: nextTime,
+                    nextRoom: "",
                     lessonsCount: lessonsCount,
                     weightedAverage: avg,
                     extraLines: []
@@ -134,8 +138,9 @@ struct DiaryWidgetProvider: TimelineProvider {
                 }
 
                 let timeRange = [lesson.startTime, lesson.endTime].filter { !$0.isEmpty }.joined(separator: " – ")
-                let extras = todayDay.lessons.dropFirst(idx + 1).prefix(2).map {
-                    "\($0.startTime) \($0.subject)"
+                let extras = todayDay.lessons.dropFirst(idx + 1).prefix(6).map {
+                    let rm = ($0.room ?? "").isEmpty ? "" : " (\($0.room ?? ""))"
+                    return "\($0.startTime) \($0.subject)\(rm)"
                 }
 
                 entries.append(
@@ -144,6 +149,7 @@ struct DiaryWidgetProvider: TimelineProvider {
                         dayTitle: todayDay.dayTitle,
                         nextSubject: lesson.subject,
                         nextTime: timeRange,
+                        nextRoom: lesson.room ?? "",
                         lessonsCount: todayDay.lessons.count,
                         weightedAverage: payload.weightedAvg,
                         extraLines: extras
@@ -156,8 +162,9 @@ struct DiaryWidgetProvider: TimelineProvider {
                 let lastEndStr = lastLesson.endTime.isEmpty ? lastLesson.startTime : lastLesson.endTime
                 let flipDate = max(now, dtFmt.date(from: "\(todayStr) \(lastEndStr)") ?? now)
                 let timeRange = [firstNext.startTime, firstNext.endTime].filter { !$0.isEmpty }.joined(separator: " – ")
-                let extras = nextDay.lessons.dropFirst(1).prefix(2).map {
-                    "\($0.startTime) \($0.subject)"
+                let extras = nextDay.lessons.dropFirst(1).prefix(6).map {
+                    let rm = ($0.room ?? "").isEmpty ? "" : " (\($0.room ?? ""))"
+                    return "\($0.startTime) \($0.subject)\(rm)"
                 }
                 entries.append(
                     DiaryWidgetEntry(
@@ -165,6 +172,7 @@ struct DiaryWidgetProvider: TimelineProvider {
                         dayTitle: "След. • \(nextDay.dayTitle)",
                         nextSubject: firstNext.subject,
                         nextTime: timeRange,
+                        nextRoom: firstNext.room ?? "",
                         lessonsCount: nextDay.lessons.count,
                         weightedAverage: payload.weightedAvg,
                         extraLines: extras
@@ -178,8 +186,9 @@ struct DiaryWidgetProvider: TimelineProvider {
             if let target, let firstLesson = target.lessons.first {
                 let isNext = target.date > todayStr
                 let timeRange = [firstLesson.startTime, firstLesson.endTime].filter { !$0.isEmpty }.joined(separator: " – ")
-                let extras = target.lessons.dropFirst(1).prefix(2).map {
-                    "\($0.startTime) \($0.subject)"
+                let extras = target.lessons.dropFirst(1).prefix(6).map {
+                    let rm = ($0.room ?? "").isEmpty ? "" : " (\($0.room ?? ""))"
+                    return "\($0.startTime) \($0.subject)\(rm)"
                 }
                 entries.append(
                     DiaryWidgetEntry(
@@ -187,6 +196,7 @@ struct DiaryWidgetProvider: TimelineProvider {
                         dayTitle: isNext ? "След. • \(target.dayTitle)" : target.dayTitle,
                         nextSubject: firstLesson.subject,
                         nextTime: timeRange,
+                        nextRoom: firstLesson.room ?? "",
                         lessonsCount: target.lessons.count,
                         weightedAverage: payload.weightedAvg,
                         extraLines: extras
@@ -206,7 +216,7 @@ struct DnevnikWidgetEntryView: View {
     var body: some View {
         switch family {
         case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 HStack {
                     Text(entry.dayTitle)
                         .font(.caption2.bold())
@@ -224,6 +234,12 @@ struct DnevnikWidgetEntryView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if let second = entry.extraLines.first {
+                    Text("Далее: \(second)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .widgetBackgroundCompat(isClear: true)
 
@@ -231,35 +247,108 @@ struct DnevnikWidgetEntryView: View {
             Text("\(entry.nextSubject) • \(entry.weightedAverage)")
                 .widgetBackgroundCompat(isClear: true)
 
+        case .systemMedium, .systemLarge:
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "book.closed.fill")
+                            .font(.caption)
+                            .foregroundStyle(.blue)
+                        Text(entry.dayTitle)
+                            .font(.caption.bold())
+                            .foregroundStyle(.blue)
+                            .lineLimit(1)
+                    }
+
+                    Text(entry.nextSubject)
+                        .font(.headline)
+                        .lineLimit(2)
+
+                    if !entry.nextTime.isEmpty {
+                        Text(entry.nextTime)
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                    if !entry.nextRoom.isEmpty {
+                        Text(entry.nextRoom)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: 6) {
+                        Text("Ср. \(entry.weightedAverage)")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.blue.opacity(0.14))
+                            .foregroundStyle(.blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                        Text("\(entry.lessonsCount) ур.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Далее по расписанию")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+
+                    if entry.extraLines.isEmpty {
+                        Text("Больше уроков нет")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(entry.extraLines.prefix(family == .systemLarge ? 8 : 5), id: \.self) { line in
+                            Text(line)
+                                .font(.caption2)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .widgetBackgroundCompat(isClear: false)
+
         default:
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Image(systemName: "book.closed.fill")
+                        .font(.caption)
                         .foregroundStyle(.blue)
-                    Text("Дневник+")
-                        .font(.caption.bold())
+                    Text(entry.dayTitle)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
                     Spacer()
                     Text(entry.weightedAverage)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6)
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(Color.blue.opacity(0.15))
                         .foregroundStyle(.blue)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                Text(entry.dayTitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 Text(entry.nextSubject)
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .lineLimit(1)
                 if !entry.nextTime.isEmpty {
-                    Text("\(entry.nextTime) • \(entry.lessonsCount) ур.")
-                        .font(.caption2)
+                    Text(entry.nextTime)
+                        .font(.caption2.bold())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                ForEach(entry.extraLines, id: \.self) { line in
+                ForEach(entry.extraLines.prefix(3), id: \.self) { line in
                     Text(line)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -297,12 +386,13 @@ struct DnevnikWidget: Widget {
             DnevnikWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("Расписание и балл")
-        .description("Ближайший урок и средний балл на экране блокировки")
+        .description("Ближайший урок, расписание дня и средний балл")
         .supportedFamilies([
             .accessoryRectangular,
             .accessoryInline,
             .systemSmall,
             .systemMedium,
+            .systemLarge,
         ])
     }
 }
