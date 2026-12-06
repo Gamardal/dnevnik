@@ -23,6 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.viewinterop.AndroidView
 import ru.dnevnikplus.app.data.DemoData
 import ru.dnevnikplus.app.data.DiarySnapshot
 import ru.dnevnikplus.app.data.DnevnikRuRepository
@@ -61,6 +64,7 @@ private fun DnevnikPlusRoot() {
     var homework by remember { mutableStateOf(snapshot.homework) }
     var isLoadingData by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var showLivePortal by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun refreshSessionData(activeSession: AuthSession) {
@@ -175,40 +179,73 @@ private fun DnevnikPlusRoot() {
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
-                                TextButton(onClick = { refreshSessionData(activeSession) }) {
-                                    Text("Обновить")
+                                TextButton(onClick = { showLivePortal = true }) {
+                                    Text("Портал")
                                 }
                             }
                         }
                     }
-                    Box(modifier = Modifier.weight(1f)) {
-                        when (activeTab) {
-                            MainTab.SCHEDULE -> ScheduleScreen(
-                                session = activeSession,
-                                schedule = snapshot.schedule,
-                                onOpenGrades = { activeTab = MainTab.GRADES },
-                                onOpenHomework = { activeTab = MainTab.HOMEWORK },
-                            )
-                            MainTab.GRADES -> GradesScreen(grades = snapshot.grades)
-                            MainTab.HOMEWORK -> HomeworkScreen(
-                                session = activeSession,
-                                homework = homework,
-                                onToggleCompleted = { hwId ->
-                                    homework = homework.map {
-                                        if (it.id == hwId) it.copy(isCompleted = !it.isCompleted) else it
+                    if (showLivePortal) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Живой портал (${activeSession.regionName})", fontSize = 14.sp)
+                                TextButton(onClick = { showLivePortal = false }) {
+                                    Text("Назад")
+                                }
+                            }
+                            AndroidView(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        webViewClient = WebViewClient()
+                                        val portalUrl = when (activeSession.systemId) {
+                                            RegionSystemId.DNEVNIK_RU -> "https://dnevnik.ru/userfeed"
+                                            else -> activeSession.serverUrl ?: "https://dnevnik.ru/userfeed"
+                                        }
+                                        loadUrl(portalUrl)
                                     }
                                 },
                             )
-                            MainTab.PROFILE -> ProfileScreen(
-                                session = activeSession,
-                                onLogout = {
-                                    session = null
-                                    snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())
-                                    homework = emptyList()
-                                    loadError = null
-                                    activeTab = MainTab.SCHEDULE
-                                },
-                            )
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            when (activeTab) {
+                                MainTab.SCHEDULE -> ScheduleScreen(
+                                    session = activeSession,
+                                    schedule = snapshot.schedule,
+                                    onOpenGrades = { activeTab = MainTab.GRADES },
+                                    onOpenHomework = { activeTab = MainTab.HOMEWORK },
+                                    onRefresh = { refreshSessionData(activeSession) },
+                                    onOpenLivePortal = { showLivePortal = true },
+                                )
+                                MainTab.GRADES -> GradesScreen(grades = snapshot.grades)
+                                MainTab.HOMEWORK -> HomeworkScreen(
+                                    session = activeSession,
+                                    homework = homework,
+                                    onToggleCompleted = { hwId ->
+                                        homework = homework.map {
+                                            if (it.id == hwId) it.copy(isCompleted = !it.isCompleted) else it
+                                        }
+                                    },
+                                )
+                                MainTab.PROFILE -> ProfileScreen(
+                                    session = activeSession,
+                                    onLogout = {
+                                        session = null
+                                        snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())
+                                        homework = emptyList()
+                                        loadError = null
+                                        showLivePortal = false
+                                        activeTab = MainTab.SCHEDULE
+                                    },
+                                )
+                            }
                         }
                     }
                 }

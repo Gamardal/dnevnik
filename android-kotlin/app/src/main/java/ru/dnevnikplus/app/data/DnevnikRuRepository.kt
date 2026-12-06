@@ -27,6 +27,8 @@ data class LiveLoadResult(
 )
 
 object DnevnikRuRepository {
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
     suspend fun fetchLive(session: AuthSession): LiveLoadResult = withContext(Dispatchers.IO) {
         if (session.isDemo || session.systemId == RegionSystemId.DEMO) {
@@ -39,7 +41,7 @@ object DnevnikRuRepository {
         if (bearerToken.isNullOrBlank() && cookies.isBlank()) {
             return@withContext LiveLoadResult(
                 snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
-                errorMessage = "Не получены cookies/токен от Госуслуг. Попробуйте войти ещё раз и нажать «Я уже вошёл» уже после открытия ленты дневника.",
+                errorMessage = "Не получены cookies от Госуслуг. Войдите ещё раз и дождитесь загрузки ленты дневника.",
             )
         }
 
@@ -49,20 +51,11 @@ object DnevnikRuRepository {
                 if (apiResult != null) return@withContext apiResult
             }
 
-            // Fallback: fetch authenticated HTML pages with session cookies
-            val html = httpGet("https://dnevnik.ru/userfeed", cookies, bearerToken)
-            val parsedName = Regex("class=\"user-name[^\"]*\"[^>]*>([^<]+)<")
-                .find(html)?.groupValues?.getOrNull(1)?.trim()
-
-            return@withContext LiveLoadResult(
-                snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
-                studentName = parsedName ?: session.studentName,
-                errorMessage = "Вход через Госуслуги выполнен (${session.regionName}), но API Дневник.ру не выдал токен (a_t) для мобильного клиента. Попробуйте обновить или войти заново.",
-            )
+            return@withContext fetchViaWebPages(session, cookies, bearerToken)
         } catch (e: Exception) {
             return@withContext LiveLoadResult(
                 snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
-                errorMessage = "Ошибка загрузки данных (${session.regionName}): ${e.message ?: "нет связи"}",
+                errorMessage = "Не удалось загрузить данные (${session.regionName}): ${e.message ?: "ошибка сети"}",
             )
         }
     }
@@ -72,6 +65,142 @@ object DnevnikRuRepository {
         val cookies = session.cookies ?: return null
         val match = Regex("(?:^|;\\s*)(?:a_t|t0|access_token)=([^;]+)").find(cookies)
         return match?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun fetchViaWebPages(
+        session: AuthSession,
+        cookies: String,
+        bearerToken: String?,
+    ): LiveLoadResult {
+        val baseUrl = (session.serverUrl ?: "https://dnevnik.ru").trimEnd('/')
+        val feedUrl = if (session.systemId == RegionSystemId.DNEVNIK_RU) {
+            "https://dnevnik.ru/userfeed"
+        } else {
+            baseUrl
+        }
+
+        val feedHtml = httpGet(feedUrl, cookies, bearerToken)
+        if (feedHtml.contains("login.dnevnik.ru", ignoreCase = true) &&
+            !feedHtml.contains("userfeed", ignoreCase = true)
+        ) {
+            return LiveLoadResult(
+                snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                errorMessage = "Сессия истекла — нажмите «Сменить регион или выйти» и войдите через Госуслуги заново.",
+            )
+        }
+
+        val studentName = Regex("class=\"user-name[^\"]*\"[^>]*>([^<]+)<")
+            .find(feedHtml)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("\"shortName\"\\s*:\\s*\"([^\"]+)\"")
+                .find(feedHtml)?.groupValues?.getOrNull(1)?.trim()
+
+        val scheduleHtml = runCatching {
+            val schedUrl = Regex("href=\"(https?://[^\"]*schedules[^\"]*)\"")
+                .find(feedHtml)?.groupValues?.getOrNull(1)
+                ?: "https://dnevnik.ru/schedules"
+            httpGet(schedUrl, cookies, bearerToken)
+        }.getOrNull().orEmpty()
+
+        val marksHtml = runCatching {
+            val marksUrl = Regex("href=\"(https?://[^\"]*(?:marks|currentprogress)[^\"]*)\"")
+                .find(feedHtml)?.groupValues?.getOrNull(1)
+                ?: "https://dnevnik.ru/marks"
+            httpGet(marksUrl, cookies, bearerToken)
+        }.getOrNull().orEmpty()
+
+        val homeworkHtml = runCatching {
+            val hwUrl = Regex("href=\"(https?://[^\"]*homework[^\"]*)\"")
+                .find(feedHtml)?.groupValues?.getOrNull(1)
+                ?: "https://dnevnik.ru/homework"
+            httpGet(hwUrl, cookies, bearerToken)
+        }.getOrNull().orEmpty()
+
+        val grades = parseGradesFromHtml(marksHtml)
+        val homework = parseHomeworkFromHtml(homeworkHtml)
+        val schedule = parseScheduleFromHtml(scheduleHtml, grades)
+
+        val hasAnyData = schedule.isNotEmpty() || grades.isNotEmpty() || homework.isNotEmpty()
+        val notice = if (!hasAnyData) {
+            "Вход выполнен (${studentName ?: session.regionName}), но формат страницы этого региона отличается. Откройте «Живой портал» ниже, чтобы увидеть дневник напрямую."
+        } else {
+            null
+        }
+
+        return LiveLoadResult(
+            snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework),
+            studentName = studentName ?: session.studentName,
+            errorMessage = notice,
+        )
+    }
+
+    private fun parseScheduleFromHtml(html: String, grades: List<Grade>): List<DaySchedule> {
+        if (html.isBlank()) return emptyList()
+        val stateJson = extractInitialState(html)
+        if (stateJson != null) {
+            val lessonsArr = stateJson.optJSONArray("lessons")
+                ?: stateJson.optJSONObject("schedule")?.optJSONArray("lessons")
+            if (lessonsArr != null && lessonsArr.length() > 0) {
+                return parseLessons(lessonsArr.toString(), LocalDate.now().with(DayOfWeek.MONDAY), grades)
+            }
+        }
+
+        // Parse standard Dnevnik.ru schedule rows if present
+        val subjectMatches = Regex("<td[^>]*class=\"[^\"]*s2[^\"]*\"[^>]*>\\s*<a[^>]*>([^<]+)</a>")
+            .findAll(html)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+
+        if (subjectMatches.isEmpty()) return emptyList()
+
+        val today = LocalDate.now()
+        val ruLocale = Locale("ru")
+        val lessons = subjectMatches.take(8).mapIndexed { idx, subj ->
+            Lesson(
+                id = "web-l-$idx",
+                number = idx + 1,
+                startTime = "${8 + idx}:30",
+                endTime = "${9 + idx}:15",
+                subject = subj,
+                room = "—",
+                teacher = "",
+                grades = grades.filter { it.subject == subj },
+            )
+        }
+        return listOf(
+            DaySchedule(
+                date = today.toString(),
+                dayOfWeek = today.dayOfWeek.getDisplayName(TextStyle.FULL, ruLocale)
+                    .replaceFirstChar { it.uppercase() },
+                shortDay = today.dayOfWeek.getDisplayName(TextStyle.SHORT, ruLocale)
+                    .replaceFirstChar { it.uppercase() },
+                lessons = lessons,
+            ),
+        )
+    }
+
+    private fun parseGradesFromHtml(html: String): List<Grade> {
+        if (html.isBlank()) return emptyList()
+        val stateJson = extractInitialState(html) ?: return emptyList()
+        val marksArr = stateJson.optJSONArray("marks")
+            ?: stateJson.optJSONObject("marks")?.optJSONArray("items")
+            ?: return emptyList()
+        return parseMarks(marksArr.toString())
+    }
+
+    private fun parseHomeworkFromHtml(html: String): List<HomeworkItem> {
+        if (html.isBlank()) return emptyList()
+        val stateJson = extractInitialState(html) ?: return emptyList()
+        val hwArr = stateJson.optJSONArray("homeworks")
+            ?: stateJson.optJSONObject("homework")?.optJSONArray("items")
+            ?: return emptyList()
+        return parseHomeworks(hwArr.toString())
+    }
+
+    private fun extractInitialState(html: String): JSONObject? {
+        val match = Regex("window\\.__INITIAL_STATE__\\s*=\\s*(\\{.*?\\});", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.getOrNull(1) ?: return null
+        return runCatching { JSONObject(match) }.getOrNull()
     }
 
     private fun fetchViaDnevnikApiV2(token: String, cookies: String): LiveLoadResult? {
@@ -265,7 +394,9 @@ object DnevnikRuRepository {
     private fun httpGet(url: String, cookies: String, bearerToken: String?): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            setRequestProperty("Accept", "application/json, text/html")
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "application/json, text/html, */*")
             if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
             if (!bearerToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearerToken")
             connectTimeout = 15_000

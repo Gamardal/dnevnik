@@ -35,6 +35,8 @@ fun ScheduleScreen(
     schedule: List<DaySchedule>,
     onOpenGrades: () -> Unit,
     onOpenHomework: () -> Unit,
+    onRefresh: () -> Unit = {},
+    onOpenLivePortal: () -> Unit = {},
 ) {
     var selectedDayIndex by remember { mutableIntStateOf(0) }
     val activeDay = schedule.getOrNull(selectedDayIndex)
@@ -329,6 +331,40 @@ fun ScheduleScreen(
                 }
 
                 item { Spacer(Modifier.height(12.dp)) }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Расписание пока не загружено",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Нажмите «Обновить» или откройте встроенный портал с вашей сессией Госуслуг.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onRefresh) {
+                            Text("Обновить")
+                        }
+                        if (!session.isDemo) {
+                            Button(onClick = onOpenLivePortal) {
+                                Text("Открыть портал")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
