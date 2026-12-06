@@ -1,0 +1,302 @@
+package ru.dnevnikplus.app.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.dnevnikplus.app.model.Attachment
+import ru.dnevnikplus.app.model.AuthSession
+import ru.dnevnikplus.app.model.HomeworkItem
+import ru.dnevnikplus.app.ui.theme.BrandSuccess
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+private enum class HwFilter(val label: String) {
+    ALL("Все"),
+    PENDING("Осталось"),
+    FILES("С файлами"),
+    DONE("Выполнено"),
+}
+
+@Composable
+fun HomeworkScreen(
+    session: AuthSession,
+    homework: List<HomeworkItem>,
+    onToggleCompleted: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var filter by remember { mutableStateOf(HwFilter.ALL) }
+    var downloadingIds by remember { mutableStateOf(setOf<String>()) }
+    var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
+
+    val filtered = remember(homework, filter) {
+        when (filter) {
+            HwFilter.ALL -> homework
+            HwFilter.PENDING -> homework.filter { !it.isCompleted }
+            HwFilter.FILES -> homework.filter { it.attachments.isNotEmpty() }
+            HwFilter.DONE -> homework.filter { it.isCompleted }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Text(
+                text = "Домашние задания",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Отмечайте выполненное и скачивайте файлы",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(HwFilter.entries) { item ->
+                FilterChip(
+                    selected = filter == item,
+                    onClick = { filter = item },
+                    label = { Text(item.label) },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(filtered, key = { it.id }) { item ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onToggleCompleted(item.id) },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = item.isCompleted,
+                                    onCheckedChange = { onToggleCompleted(item.id) },
+                                )
+                                Column {
+                                    Text(
+                                        text = item.subject,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textDecoration = if (item.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                                    )
+                                    if (!item.teacher.isNullOrBlank()) {
+                                        Text(
+                                            text = item.teacher,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "до ${item.dueDate.takeLast(5)}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = item.text,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        item.attachments.forEach { att ->
+                            val isDownloading = att.id in downloadingIds
+                            val downloadedFile = downloadedPaths[att.id]
+                            val isDownloaded = downloadedFile != null
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isDownloading) {
+                                        scope.launch {
+                                            if (downloadedFile != null) {
+                                                openLocalFile(context, downloadedFile, att.mimeType)
+                                            } else {
+                                                downloadingIds = downloadingIds + att.id
+                                                val result = downloadAttachmentFile(context, att, session)
+                                                downloadingIds = downloadingIds - att.id
+                                                result.onSuccess { file ->
+                                                    downloadedPaths = downloadedPaths + (att.id to file)
+                                                    openLocalFile(context, file, att.mimeType)
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Ошибка: ${err.message}",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                color = if (isDownloaded) BrandSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = if (isDownloaded) BrandSuccess else MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isDownloaded) BrandSuccess else MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${att.sizeLabel} • ${if (isDownloaded) "Скачано — нажмите чтобы открыть" else "Нажмите чтобы скачать"}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (isDownloading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isDownloaded) Icons.Default.OpenInNew else Icons.Default.CloudDownload,
+                                            contentDescription = null,
+                                            tint = if (isDownloaded) BrandSuccess else MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+private suspend fun downloadAttachmentFile(
+    context: Context,
+    attachment: Attachment,
+    session: AuthSession,
+): Result<File> = withContext(Dispatchers.IO) {
+    runCatching {
+        val dir = File(context.filesDir, "diary_downloads").apply { mkdirs() }
+        val safeName = attachment.name.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9._-]"), "_")
+        val outFile = File(dir, safeName)
+
+        if (attachment.url.startsWith("demo://")) {
+            outFile.writeText("Файл задания: ${attachment.name}\nСкачано в приложении Дневник+ (Android)")
+        } else {
+            val conn = (URL(attachment.url).openConnection() as HttpURLConnection).apply {
+                session.accessToken?.let { setRequestProperty("Authorization", "Bearer $it") }
+                session.cookies?.let { setRequestProperty("Cookie", it) }
+                connectTimeout = 15_000
+                readTimeout = 30_000
+            }
+            conn.inputStream.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        outFile
+    }
+}
+
+private fun openLocalFile(context: Context, file: File, mimeType: String) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Открыть файл"))
+    }.onFailure {
+        Toast.makeText(context, "Файл сохранён: ${file.name}", Toast.LENGTH_SHORT).show()
+    }
+}

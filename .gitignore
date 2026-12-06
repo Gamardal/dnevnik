@@ -39,3 +39,11 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Native Android & iOS build artifacts
+android-kotlin/.gradle/
+android-kotlin/build/
+android-kotlin/app/build/
+android-kotlin/local.properties
+ios-swift/build/
+ios-swift/*.xcodeproj/

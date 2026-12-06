@@ -1,0 +1,167 @@
+import SwiftUI
+
+struct ScheduleView: View {
+    @EnvironmentObject private var store: DiaryStore
+    @State private var selectedIndex = 0
+
+    private var activeDay: DaySchedule? {
+        guard store.schedule.indices.contains(selectedIndex) else {
+            return store.schedule.first
+        }
+        return store.schedule[selectedIndex]
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let session = store.session {
+                        HStack {
+                            Text("\(session.studentName) • \(session.regionName)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(session.isDemo ? "ДЕМО" : "ЕСИА")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.blue.opacity(0.12))
+                                .foregroundStyle(.blue)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .padding(.horizontal)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(store.schedule.enumerated()), id: \.element.id) { index, day in
+                                let isSelected = index == selectedIndex
+                                let hasGrades = day.lessons.contains { !$0.grades.isEmpty }
+                                Button {
+                                    selectedIndex = index
+                                } label: {
+                                    VStack(spacing: 2) {
+                                        Text(day.shortDay)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                                        Text(String(day.date.suffix(2)))
+                                            .font(.title3.bold())
+                                            .foregroundStyle(isSelected ? .white : .primary)
+                                        Circle()
+                                            .fill(hasGrades ? (isSelected ? Color.white : Color.green) : Color.clear)
+                                            .frame(width: 5, height: 5)
+                                    }
+                                    .frame(width: 56, height: 68)
+                                    .background(isSelected ? Color.blue : Color(.secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+
+                    if let day = activeDay {
+                        HStack {
+                            Text(day.dayOfWeek)
+                                .font(.headline)
+                            Spacer()
+                            Text("\(day.lessons.count) уроков")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal)
+
+                        VStack(spacing: 10) {
+                            ForEach(day.lessons) { lesson in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text("\(lesson.number)")
+                                            .font(.caption.bold())
+                                            .frame(width: 24, height: 24)
+                                            .background(Color(.tertiarySystemFill))
+                                            .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                                        Text("\(lesson.startTime) – \(lesson.endTime)")
+                                            .font(.footnote.bold())
+                                            .foregroundStyle(.secondary)
+
+                                        Spacer()
+
+                                        Label("каб. \(lesson.room)", systemImage: "mappin.and.ellipse")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Color(.tertiarySystemFill))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+
+                                    HStack(alignment: .center) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(lesson.subject)
+                                                .font(.headline)
+                                            Text(lesson.teacher)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        HStack(spacing: 6) {
+                                            ForEach(lesson.grades) { g in
+                                                let color = GradeUtils.gradeColor(g.value)
+                                                HStack(alignment: .lastTextBaseline, spacing: 2) {
+                                                    Text("\(g.value)")
+                                                        .font(.headline.bold())
+                                                    Text("×\(g.weight)")
+                                                        .font(.caption2.bold())
+                                                }
+                                                .foregroundStyle(color)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .background(color.opacity(0.14))
+                                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                            }
+                                        }
+                                    }
+
+                                    if let topic = lesson.topic {
+                                        Text("Тема: \(topic)")
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    if let hw = lesson.homeworkSummary {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "book")
+                                                .font(.caption)
+                                            Text("ДЗ: \(hw)")
+                                                .font(.caption.bold())
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if lesson.hasAttachments {
+                                                Image(systemName: "paperclip")
+                                                    .font(.caption)
+                                            }
+                                        }
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(Color.blue.opacity(0.1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                }
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                }
+                .padding(.vertical, 10)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Расписание")
+        }
+    }
+}

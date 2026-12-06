@@ -1,0 +1,22 @@
+name: DnevnikPlus
+options:
+  bundleIdPrefix: ru.dnevnikplus
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    PRODUCT_NAME: DnevnikPlus
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    INFOPLIST_FILE: DnevnikPlus/Info.plist
+targets:
+  DnevnikPlus:
+    type: application
+    platform: iOS
+    sources:
+      - path: DnevnikPlus
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikplus.app
+        CODE_SIGNING_ALLOWED: NO
