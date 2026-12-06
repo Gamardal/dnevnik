@@ -16,7 +16,6 @@ final class DiaryStore: ObservableObject {
 
     private var cachedPersonId: String = ""
     private var cachedSchoolId: String = ""
-
     private let sessionKey = "dnevnikplus.session.v1"
 
     init() {
@@ -56,6 +55,7 @@ final class DiaryStore: ObservableObject {
         schedule = []
         grades = []
         homework = []
+        allSubjects = []
         loadError = nil
     }
 
@@ -125,35 +125,47 @@ final class DiaryStore: ObservableObject {
             throw NSError(domain: "Dnevnik", code: 401, userInfo: [NSLocalizedDescriptionKey: "Нет токена авторизации"])
         }
 
-        let uploadUrlString: String
-        if !cachedPersonId.isEmpty && !cachedSchoolId.isEmpty {
-            uploadUrlString = "https://api.dnevnik.ru/v2/persons/\(cachedPersonId)/school/\(cachedSchoolId)/homeworks/\(homeworkId)/files"
+        let candidateUrls: [String] = if !cachedPersonId.isEmpty && !cachedSchoolId.isEmpty {
+            [
+                "https://api.dnevnik.ru/v2/persons/\(cachedPersonId)/school/\(cachedSchoolId)/homeworks/\(homeworkId)/files",
+                "https://api.dnevnik.ru/v2/files",
+            ]
         } else {
-            uploadUrlString = "https://api.dnevnik.ru/v2/files"
+            ["https://api.dnevnik.ru/v2/files"]
         }
 
-        let boundary = "----DnevnikPlusBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        var request = URLRequest(url: URL(string: uploadUrlString)!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.setValue(token, forHTTPHeaderField: "Access-Token")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var lastError: Error?
+        for uploadUrlString in candidateUrls {
+            let boundary = "----DnevnikPlusBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            var request = URLRequest(url: URL(string: uploadUrlString)!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 30
+            request.setValue(token, forHTTPHeaderField: "Access-Token")
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        body.append(fileData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        request.httpBody = body
+            var body = Data()
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+            body.append(fileData)
+            body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+            request.httpBody = body
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
-            throw NSError(domain: "Dnevnik", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Ошибка отправки (\(http.statusCode)): \(msg.prefix(120))"])
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    uploadedFiles[homeworkId] = fileName
+                    return
+                }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let msg = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
+                lastError = NSError(domain: "Dnevnik", code: code, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code): \(msg.prefix(120))"])
+            } catch {
+                lastError = error
+            }
         }
 
-        uploadedFiles[homeworkId] = fileName
+        throw lastError ?? NSError(domain: "Dnevnik", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось отправить файл"])
     }
 
     private func loadDemoOrRegionalData() {
@@ -163,6 +175,7 @@ final class DiaryStore: ObservableObject {
             self.schedule = data.schedule
             self.grades = data.grades
             self.homework = data.homework
+            self.allSubjects = Array(Set(data.grades.map(\.subject))).sorted()
             self.loadError = nil
             return
         }
@@ -250,22 +263,27 @@ final class DiaryStore: ObservableObject {
             return
         }
 
-        let (startStr, endStr) = fetchWindowBounds()
-        let (marksStartStr, _) = fetchMarksWindowBounds()
-        async let lessonsReq = apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/lessons/\(startStr)/\(endStr)", token: token)
-        async let marksReq = apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(marksStartStr)/\(endStr)", token: token)
+        // Determine current semester bounds via reporting-periods
+        let (semStart, semEnd) = await resolveSemesterBounds(groupId: groupId, token: token)
+
+        async let lessonsReq = apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/lessons/\(semStart)/\(semEnd)", token: token)
+        async let marksReq = apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(semStart)/\(semEnd)", token: token)
         async let hwReq: Data? = schoolId.isEmpty
             ? nil
-            : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(startStr)&endDate=\(endStr)", token: token))
+            : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(semStart)&endDate=\(semEnd)", token: token))
+        async let ttReq: Data? = schoolId.isEmpty
+            ? nil
+            : (try? await apiGet("https://api.dnevnik.ru/v2/schools/\(schoolId)/timetables", token: token))
 
         let lessonsData = try? await lessonsReq
         let marksData = try? await marksReq
         let hwData = await hwReq
+        let ttData = await ttReq
 
         let lessonsArr = (lessonsData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
         let marksArr = (marksData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
+        let bellMap = parseTimetable(ttData)
 
-        // Index lessons and works for grade subject/reason lookup
         var lessonSubjectById: [String: String] = [:]
         var workInfoById: [String: (type: String, text: String)] = [:]
         for l in lessonsArr {
@@ -275,7 +293,7 @@ final class DiaryStore: ObservableObject {
             let works = l["works"] as? [[String: Any]] ?? []
             for w in works {
                 let wid = (w["id_str"] as? String) ?? (w["id"] as? NSNumber)?.stringValue ?? ""
-                let wType = w["type"] as? String ?? "Работа"
+                let wType = w["type"] as? String ?? "DefaultNewLessonWork"
                 let wText = w["text"] as? String ?? ""
                 if !wid.isEmpty { workInfoById[wid] = (wType, wText) }
             }
@@ -283,16 +301,58 @@ final class DiaryStore: ObservableObject {
 
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById)
         let parsedHomework = parseHomeworks(hwData)
-        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades)
+        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
 
         self.grades = parsedGrades
-        self.homework = parsedHomework
+        self.homework = parsedHomework.sorted { $0.dueDate > $1.dueDate }
         self.schedule = parsedSchedule
+    }
+
+    private func resolveSemesterBounds(groupId: String, token: String) async -> (String, String) {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let todayStr = fmt.string(from: Date())
+
+        if let data = try? await apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/reporting-periods", token: token),
+           let periods = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            if let active = periods.first(where: { p in
+                let s = String((p["start"] as? String ?? "").prefix(10))
+                let f = String((p["finish"] as? String ?? "").prefix(10))
+                return !s.isEmpty && !f.isEmpty && s <= todayStr && todayStr <= f
+            }) ?? periods.first {
+                let s = String((active["start"] as? String ?? "").prefix(10))
+                let f = String((active["finish"] as? String ?? "").prefix(10))
+                if !s.isEmpty && !f.isEmpty { return (s, f) }
+            }
+        }
+
+        let calendar = Calendar(identifier: .gregorian)
+        let start = calendar.date(byAdding: .day, value: -120, to: Date()) ?? Date()
+        let end = calendar.date(byAdding: .day, value: 14, to: Date()) ?? Date()
+        return (fmt.string(from: start), fmt.string(from: end))
+    }
+
+    private func parseTimetable(_ data: Data?) -> [Int: (start: String, end: String)] {
+        guard let data,
+              let tables = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let items = tables.first?["Items"] as? [[String: Any]] else { return [:] }
+        var map: [Int: (String, String)] = [:]
+        for item in items {
+            guard let num = item["LessonNumber"] as? Int else { continue }
+            let sRaw = item["Start"] as? String ?? ""
+            let fRaw = item["Finish"] as? String ?? ""
+            let start = sRaw.count >= 16 ? String(sRaw.dropFirst(11).prefix(5)) : ""
+            let end = fRaw.count >= 16 ? String(fRaw.dropFirst(11).prefix(5)) : ""
+            if !start.isEmpty && map[num] == nil {
+                map[num] = (start, end)
+            }
+        }
+        return map
     }
 
     private func apiGet(_ urlString: String, token: String) async throws -> Data {
         var request = URLRequest(url: URL(string: urlString)!)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 20
         request.setValue(token, forHTTPHeaderField: "Access-Token")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -300,26 +360,6 @@ final class DiaryStore: ObservableObject {
             throw NSError(domain: "Dnevnik", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
         return data
-    }
-
-    private func fetchWindowBounds() -> (String, String) {
-        let calendar = Calendar(identifier: .gregorian)
-        let today = Date()
-        let start = calendar.date(byAdding: .day, value: -14, to: today) ?? today
-        let end = calendar.date(byAdding: .day, value: 7, to: today) ?? today
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        return (fmt.string(from: start), fmt.string(from: end))
-    }
-
-    private func fetchMarksWindowBounds() -> (String, String) {
-        let calendar = Calendar(identifier: .gregorian)
-        let today = Date()
-        let start = calendar.date(byAdding: .day, value: -90, to: today) ?? today
-        let end = calendar.date(byAdding: .day, value: 7, to: today) ?? today
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        return (fmt.string(from: start), fmt.string(from: end))
     }
 
     private func parseMarks(
@@ -341,7 +381,7 @@ final class DiaryStore: ObservableObject {
             let workInfo = workInfoById[wid]
             let reason = workInfo.map { info in
                 info.text.isEmpty ? translateWorkType(info.type) : "\(translateWorkType(info.type)): \(info.text)"
-            } ?? "Оценка за урок"
+            } ?? "Работа на уроке"
 
             let weight = weightForWorkType(workInfo?.type)
             let weightLabel: String = switch weight {
@@ -370,18 +410,19 @@ final class DiaryStore: ObservableObject {
     private func translateWorkType(_ type: String?) -> String {
         switch type {
         case "Homework": return "Домашнее задание"
-        case "Control": return "Контрольная работа"
+        case "ControlWork", "Control": return "Контрольная работа"
         case "Test": return "Тест / Проверочная"
-        case "LessonWork", "Answer": return "Работа на уроке"
-        default: return type ?? "Работа на уроке"
+        case "CommonWork": return "Практическая / Зачёт"
+        case "DefaultNewLessonWork", "LessonWork", "Answer": return "Работа на уроке"
+        default: return "Работа на уроке"
         }
     }
 
     private func weightForWorkType(_ type: String?) -> Int {
         switch type {
-        case "Control": return 4
+        case "ControlWork", "Control": return 4
         case "Test": return 3
-        case "Independent": return 2
+        case "CommonWork", "Independent": return 2
         default: return 1
         }
     }
@@ -448,7 +489,11 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func parseLessons(_ arr: [[String: Any]], grades: [Grade]) -> [DaySchedule] {
+    private func parseLessons(
+        _ arr: [[String: Any]],
+        grades: [Grade],
+        bellMap: [Int: (start: String, end: String)]
+    ) -> [DaySchedule] {
         var byDate: [String: [Lesson]] = [:]
         for (idx, obj) in arr.enumerated() {
             let date = String((obj["date"] as? String ?? "").prefix(10))
@@ -459,13 +504,17 @@ final class DiaryStore: ObservableObject {
             let hwText = hwWork?["text"] as? String
             let hasFiles = !((hwWork?["files"] as? [Any])?.isEmpty ?? true)
 
-            let num = obj["number"] as? Int ?? 0
-            let displayNum = num > 0 ? num : (byDate[date]?.count ?? 0) + 1
+            let rawNum = obj["number"] as? Int ?? 0
+            let bell = bellMap[rawNum]
+            let displayNum = rawNum > 0 ? rawNum : (byDate[date]?.count ?? 0) + 1
+            let startTime = bell?.start ?? (String((obj["hours"] as? String ?? "").prefix(5)).isEmpty ? "Урок \(displayNum)" : String((obj["hours"] as? String ?? "").prefix(5)))
+            let endTime = bell?.end ?? ""
+
             let lesson = Lesson(
                 id: (obj["id_str"] as? String) ?? "l-\(idx)",
                 number: displayNum,
-                startTime: String((obj["hours"] as? String ?? "").prefix(5)).isEmpty ? "Урок \(displayNum)" : String((obj["hours"] as? String ?? "").prefix(5)),
-                endTime: "",
+                startTime: startTime,
+                endTime: endTime,
                 subject: subject,
                 room: (obj["place"] as? String) ?? "—",
                 teacher: (obj["teacherName"] as? String) ?? "",

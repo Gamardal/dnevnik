@@ -242,13 +242,12 @@ object DnevnikRuRepository {
             .sorted()
 
         val today = LocalDate.now()
-        val start = today.minusDays(14)
-        val marksStart = today.minusDays(90)
-        val end = today.plusDays(7)
+        val start = today.minusDays(120)
+        val end = today.plusDays(14)
 
         val marksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$marksStart/$end",
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$start/$end",
                 "",
                 token,
             )
