@@ -37,16 +37,16 @@ object AppUpdater {
                 connectTimeout = 10_000
                 readTimeout = 15_000
             }
-            if (conn.responseCode !in 200..299) return@withContext null
+            if (conn.responseCode !in 200..299) return@runCatching null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
             val tag = json.optString("tag_name").trim()
-            if (tag.isBlank()) return@withContext null
+            if (tag.isBlank()) return@runCatching null
 
             val current = currentVersionName(context)
-            if (!isNewerVersion(tag, current)) return@withContext null
+            if (!isNewerVersion(tag, current)) return@runCatching null
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
+            val assets = json.optJSONArray("assets") ?: return@runCatching null
             var apkUrl: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.optJSONObject(i) ?: continue
@@ -56,7 +56,7 @@ object AppUpdater {
                     break
                 }
             }
-            if (apkUrl.isNullOrBlank()) return@withContext null
+            if (apkUrl.isNullOrBlank()) return@runCatching null
 
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val safeTag = tag.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -70,7 +70,7 @@ object AppUpdater {
                     connectTimeout = 15_000
                     readTimeout = 60_000
                 }
-                if (dlConn.responseCode !in 200..299) return@withContext null
+                if (dlConn.responseCode !in 200..299) return@runCatching null
                 dlConn.inputStream.use { input ->
                     tmpFile.outputStream().use { output -> input.copyTo(output) }
                 }
