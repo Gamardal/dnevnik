@@ -88,10 +88,6 @@ final class DiaryStore: ObservableObject {
             var request = URLRequest(url: remoteURL)
             if let token = session?.accessToken {
                 request.setValue(token, forHTTPHeaderField: "Access-Token")
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
-            if let cookies = session?.cookies {
-                request.setValue(cookies, forHTTPHeaderField: "Cookie")
             }
             let (tempURL, _) = try await URLSession.shared.download(for: request)
             if FileManager.default.fileExists(atPath: destURL.path) {
@@ -125,40 +121,55 @@ final class DiaryStore: ObservableObject {
                 self.schedule = []
                 self.grades = []
                 self.homework = []
-                self.loadError = "Сессия Госуслуг сохранена (\(activeSession.regionName)), но токен API не получен. Войдите ещё раз или откройте портал."
+                self.loadError = "Сессия сохранена (\(activeSession.regionName)), но токен API не получен. Войдите ещё раз."
                 return
             }
 
             do {
-                try await fetchDnevnikApiV2(token: token, cookies: activeSession.cookies, currentSession: activeSession)
+                try await fetchDnevnikApiV2(token: token, currentSession: activeSession)
             } catch {
                 self.loadError = "Ошибка загрузки (\(activeSession.regionName)): \(error.localizedDescription)"
             }
         }
     }
 
-    private func fetchDnevnikApiV2(token: String, cookies: String?, currentSession: AuthSession) async throws {
-        let meData = try await apiGet("https://api.dnevnik.ru/v2/users/me", token: token, cookies: cookies)
-        guard let meJson = try JSONSerialization.jsonObject(with: meData) as? [String: Any],
-              let personId = (meJson["personId"] as? NSNumber)?.int64Value, personId > 0 else {
+    private func fetchDnevnikApiV2(token: String, currentSession: AuthSession) async throws {
+        let meData = try await apiGet("https://api.dnevnik.ru/v2/users/me", token: token)
+        guard let meJson = try JSONSerialization.jsonObject(with: meData) as? [String: Any] else {
+            throw NSError(domain: "Dnevnik", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неверный ответ users/me"])
+        }
+
+        let personId = (meJson["personId_str"] as? String)
+            ?? (meJson["personId"] as? NSNumber)?.stringValue
+            ?? ""
+        guard !personId.isEmpty else {
             throw NSError(domain: "Dnevnik", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не найден personId"])
         }
 
-        let firstName = meJson["firstName"] as? String ?? ""
-        let lastName = meJson["lastName"] as? String ?? ""
-        let fullName = "\(lastName) \(firstName)".trimmingCharacters(in: .whitespaces)
+        let fullName = (meJson["shortName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (meJson["login"] as? String)
+            ?? currentSession.studentName
 
-        let membershipsData = try await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school-memberships", token: token, cookies: cookies)
+        let membershipsData = try await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school-memberships", token: token)
         let memberships = (try? JSONSerialization.jsonObject(with: membershipsData) as? [[String: Any]]) ?? []
         guard let firstMembership = memberships.first else {
             self.loadError = "Профиль найден (\(fullName)), но не найдена привязка к школе."
             return
         }
 
-        let schoolName = (firstMembership["school"] as? [String: Any])?["name"] as? String ?? currentSession.schoolName
-        let groupObj = firstMembership["group"] as? [String: Any]
-        let groupId = (groupObj?["id"] as? NSNumber)?.int64Value ?? 0
-        let className = groupObj?["name"] as? String ?? currentSession.className
+        let schoolObj = firstMembership["school"] as? [String: Any]
+        let schoolId = (schoolObj?["id_str"] as? String)
+            ?? (schoolObj?["id"] as? NSNumber)?.stringValue
+            ?? ""
+        let schoolName = schoolObj?["name"] as? String ?? currentSession.schoolName
+
+        let eduMemberships = firstMembership["eduGroupMemberships"] as? [[String: Any]] ?? []
+        let eduGroup = (eduMemberships.first?["eduGroup"] as? [String: Any])
+            ?? (firstMembership["group"] as? [String: Any])
+        let groupId = (eduGroup?["id_str"] as? String)
+            ?? (eduGroup?["id"] as? NSNumber)?.stringValue
+            ?? ""
+        let className = eduGroup?["name"] as? String ?? currentSession.className
 
         self.session = AuthSession(
             systemId: currentSession.systemId,
@@ -166,34 +177,61 @@ final class DiaryStore: ObservableObject {
             serverUrl: currentSession.serverUrl,
             accessToken: currentSession.accessToken,
             cookies: currentSession.cookies,
-            studentName: fullName.isEmpty ? currentSession.studentName : fullName,
+            studentName: fullName,
             schoolName: schoolName,
             className: className,
             isDemo: false
         )
 
-        let (mon, sat, mondayDate) = currentWeekBounds()
-        let marksData = try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(mon)/\(sat)", token: token, cookies: cookies)
-        let lessonsData = try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/lessons/\(mon)/\(sat)", token: token, cookies: cookies)
-        let hwData = try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/homeworks?startDate=\(mon)&endDate=\(sat)", token: token, cookies: cookies)
+        guard !groupId.isEmpty else {
+            self.loadError = "Не найдена учебная группа для \(fullName)."
+            return
+        }
 
-        let parsedGrades = parseMarks(marksData)
+        let (startStr, endStr) = fetchWindowBounds()
+        async let lessonsReq = apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/lessons/\(startStr)/\(endStr)", token: token)
+        async let marksReq = apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(startStr)/\(endStr)", token: token)
+        async let hwReq: Data? = schoolId.isEmpty
+            ? nil
+            : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(startStr)&endDate=\(endStr)", token: token))
+
+        let lessonsData = try? await lessonsReq
+        let marksData = try? await marksReq
+        let hwData = await hwReq
+
+        let lessonsArr = (lessonsData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
+        let marksArr = (marksData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
+
+        // Index lessons and works for grade subject/reason lookup
+        var lessonSubjectById: [String: String] = [:]
+        var workInfoById: [String: (type: String, text: String)] = [:]
+        for l in lessonsArr {
+            let lid = (l["id_str"] as? String) ?? (l["id"] as? NSNumber)?.stringValue ?? ""
+            let subj = (l["subject"] as? [String: Any])?["name"] as? String ?? "Предмет"
+            if !lid.isEmpty { lessonSubjectById[lid] = subj }
+            let works = l["works"] as? [[String: Any]] ?? []
+            for w in works {
+                let wid = (w["id_str"] as? String) ?? (w["id"] as? NSNumber)?.stringValue ?? ""
+                let wType = w["type"] as? String ?? "Работа"
+                let wText = w["text"] as? String ?? ""
+                if !wid.isEmpty { workInfoById[wid] = (wType, wText) }
+            }
+        }
+
+        let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById)
         let parsedHomework = parseHomeworks(hwData)
-        let parsedSchedule = parseLessons(lessonsData, mondayDate: mondayDate, grades: parsedGrades)
+        let parsedSchedule = parseLessons(lessonsArr, grades: parsedGrades)
 
         self.grades = parsedGrades
         self.homework = parsedHomework
         self.schedule = parsedSchedule
     }
 
-    private func apiGet(_ urlString: String, token: String, cookies: String?) async throws -> Data {
+    private func apiGet(_ urlString: String, token: String) async throws -> Data {
         var request = URLRequest(url: URL(string: urlString)!)
+        request.timeoutInterval = 15
         request.setValue(token, forHTTPHeaderField: "Access-Token")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let cookies, !cookies.isEmpty {
-            request.setValue(cookies, forHTTPHeaderField: "Cookie")
-        }
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "Dnevnik", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
@@ -201,31 +239,38 @@ final class DiaryStore: ObservableObject {
         return data
     }
 
-    private func currentWeekBounds() -> (String, String, Date) {
+    private func fetchWindowBounds() -> (String, String) {
         let calendar = Calendar(identifier: .gregorian)
         let today = Date()
-        let weekday = calendar.component(.weekday, from: today)
-        let daysFromMonday = weekday == 1 ? -6 : 2 - weekday
-        let monday = calendar.date(byAdding: .day, value: daysFromMonday, to: today) ?? today
-        let saturday = calendar.date(byAdding: .day, value: 5, to: monday) ?? monday
+        let start = calendar.date(byAdding: .day, value: -14, to: today) ?? today
+        let end = calendar.date(byAdding: .day, value: 7, to: today) ?? today
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd"
-        return (fmt.string(from: monday), fmt.string(from: saturday), monday)
+        return (fmt.string(from: start), fmt.string(from: end))
     }
 
-    private func parseMarks(_ data: Data?) -> [Grade] {
-        guard let data,
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+    private func parseMarks(
+        _ arr: [[String: Any]],
+        lessonSubjectById: [String: String],
+        workInfoById: [String: (type: String, text: String)]
+    ) -> [Grade] {
         return arr.enumerated().compactMap { idx, obj in
             let textVal = obj["textValue"] as? String
             let val = Int(textVal ?? "") ?? (obj["value"] as? Int ?? 0)
             guard (1...5).contains(val) else { return nil }
-            let subject = (obj["subject"] as? [String: Any])?["name"] as? String
-                ?? (obj["subjectName"] as? String) ?? "Предмет"
-            let date = String((obj["date"] as? String ?? "").prefix(10))
-            let reason = (obj["workTypeName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (obj["reason"] as? String) ?? "Оценка за урок"
-            let weight = min(5, max(1, obj["weight"] as? Int ?? 1))
+
+            let lid = (obj["lesson_str"] as? String) ?? (obj["lesson"] as? NSNumber)?.stringValue ?? ""
+            let wid = (obj["work_str"] as? String) ?? (obj["work"] as? NSNumber)?.stringValue ?? ""
+            let subject = lessonSubjectById[lid]
+                ?? (obj["subject"] as? [String: Any])?["name"] as? String
+                ?? "Предмет"
+
+            let workInfo = workInfoById[wid]
+            let reason = workInfo.map { info in
+                info.text.isEmpty ? translateWorkType(info.type) : "\(translateWorkType(info.type)): \(info.text)"
+            } ?? "Оценка за урок"
+
+            let weight = weightForWorkType(workInfo?.type)
             let weightLabel: String = switch weight {
             case 5: "Итоговая / КР"
             case 4: "Контрольная"
@@ -233,9 +278,10 @@ final class DiaryStore: ObservableObject {
             case 2: "Повышенная"
             default: "Обычная"
             }
-            let comment = (obj["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+            let date = String((obj["date"] as? String ?? "").prefix(10))
             return Grade(
-                id: (obj["id"] as? String) ?? "m-\(idx)",
+                id: (obj["id_str"] as? String) ?? "m-\(idx)",
                 subject: subject,
                 value: val,
                 date: date,
@@ -243,35 +289,81 @@ final class DiaryStore: ObservableObject {
                 weight: weight,
                 weightLabel: weightLabel,
                 teacher: nil,
-                comment: comment
+                comment: (obj["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
         }
     }
 
+    private func translateWorkType(_ type: String?) -> String {
+        switch type {
+        case "Homework": return "Домашнее задание"
+        case "Control": return "Контрольная работа"
+        case "Test": return "Тест / Проверочная"
+        case "LessonWork", "Answer": return "Работа на уроке"
+        default: return type ?? "Работа на уроке"
+        }
+    }
+
+    private func weightForWorkType(_ type: String?) -> Int {
+        switch type {
+        case "Control": return 4
+        case "Test": return 3
+        case "Independent": return 2
+        default: return 1
+        }
+    }
+
     private func parseHomeworks(_ data: Data?) -> [HomeworkItem] {
-        guard let data else { return [] }
-        let raw = try? JSONSerialization.jsonObject(with: data)
-        let arr: [[String: Any]] = (raw as? [[String: Any]])
-            ?? ((raw as? [String: Any])?["works"] as? [[String: Any]])
-            ?? []
-        return arr.enumerated().map { idx, obj in
-            let files = obj["files"] as? [[String: Any]] ?? []
-            let attachments = files.enumerated().map { j, f in
-                let sizeKb = max(1, ((f["size"] as? Int) ?? 1024) / 1024)
-                let url = (f["downloadUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    ?? (f["url"] as? String) ?? ""
-                return Attachment(
-                    id: (f["id"] as? String) ?? "att-\(idx)-\(j)",
-                    name: (f["name"] as? String) ?? "Файл",
-                    sizeLabel: "\(sizeKb) КБ",
-                    mimeType: (f["mimeType"] as? String) ?? "application/octet-stream",
-                    url: url
-                )
-            }
-            let subject = (obj["subject"] as? [String: Any])?["name"] as? String
-                ?? (obj["subjectName"] as? String) ?? "Предмет"
+        guard let data,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+
+        let works = root["works"] as? [[String: Any]] ?? []
+        let subjectsArr = root["subjects"] as? [[String: Any]] ?? []
+        let lessonsArr = root["lessons"] as? [[String: Any]] ?? []
+        let filesArr = root["files"] as? [[String: Any]] ?? []
+
+        var subjectById: [String: String] = [:]
+        for s in subjectsArr {
+            let sid = (s["id_str"] as? String) ?? (s["id"] as? NSNumber)?.stringValue ?? ""
+            if let name = s["name"] as? String, !sid.isEmpty { subjectById[sid] = name }
+        }
+
+        var lessonSubjectById: [String: String] = [:]
+        for l in lessonsArr {
+            let lid = (l["id_str"] as? String) ?? (l["id"] as? NSNumber)?.stringValue ?? ""
+            let sid = (l["subjectId_str"] as? String) ?? (l["subjectId"] as? NSNumber)?.stringValue ?? ""
+            if !lid.isEmpty, let sName = subjectById[sid] { lessonSubjectById[lid] = sName }
+        }
+
+        var fileById: [String: Attachment] = [:]
+        for (j, f) in filesArr.enumerated() {
+            let fid = (f["id_str"] as? String) ?? (f["id"] as? NSNumber)?.stringValue ?? "f-\(j)"
+            let sizeKb = max(1, ((f["size"] as? Int) ?? 1024) / 1024)
+            let url = (f["downloadUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (f["url"] as? String) ?? ""
+            fileById[fid] = Attachment(
+                id: fid,
+                name: (f["name"] as? String) ?? "Файл",
+                sizeLabel: "\(sizeKb) КБ",
+                mimeType: (f["mimeType"] as? String) ?? "application/octet-stream",
+                url: url
+            )
+        }
+
+        return works.enumerated().map { idx, obj in
+            let lid = (obj["lesson_str"] as? String) ?? (obj["lesson"] as? NSNumber)?.stringValue ?? ""
+            let sid = (obj["subjectId_str"] as? String) ?? (obj["subjectId"] as? NSNumber)?.stringValue ?? ""
+            let subject = subjectById[sid] ?? lessonSubjectById[lid] ?? "Предмет"
+
+            let fileIds = (obj["files"] as? [Any])?.compactMap { elem -> String? in
+                if let s = elem as? String { return s }
+                if let n = elem as? NSNumber { return n.stringValue }
+                return nil
+            } ?? []
+            let attachments = fileIds.compactMap { fileById[$0] }
+
             return HomeworkItem(
-                id: (obj["id"] as? String) ?? "hw-\(idx)",
+                id: (obj["id_str"] as? String) ?? "hw-\(idx)",
                 subject: subject,
                 dateAssigned: String((obj["sentDate"] as? String ?? "").prefix(10)),
                 dueDate: String((obj["targetDate"] as? String ?? "").prefix(10)),
@@ -283,51 +375,52 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func parseLessons(_ data: Data?, mondayDate: Date, grades: [Grade]) -> [DaySchedule] {
-        guard let data,
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+    private func parseLessons(_ arr: [[String: Any]], grades: [Grade]) -> [DaySchedule] {
         var byDate: [String: [Lesson]] = [:]
         for (idx, obj) in arr.enumerated() {
             let date = String((obj["date"] as? String ?? "").prefix(10))
             guard !date.isEmpty else { continue }
-            let subject = (obj["subject"] as? [String: Any])?["name"] as? String
-                ?? (obj["subjectName"] as? String) ?? "Урок"
-            let current = byDate[date] ?? []
+            let subject = (obj["subject"] as? [String: Any])?["name"] as? String ?? "Урок"
+            let works = obj["works"] as? [[String: Any]] ?? []
+            let hwWork = works.first { ($0["type"] as? String) == "Homework" }
+            let hwText = hwWork?["text"] as? String
+            let hasFiles = !((hwWork?["files"] as? [Any])?.isEmpty ?? true)
+
+            let num = obj["number"] as? Int ?? 0
+            let displayNum = num > 0 ? num : (byDate[date]?.count ?? 0) + 1
             let lesson = Lesson(
-                id: (obj["id"] as? String) ?? "l-\(idx)",
-                number: obj["number"] as? Int ?? (current.count + 1),
-                startTime: String((obj["hours"] as? String ?? "08:30").prefix(5)),
-                endTime: "09:15",
+                id: (obj["id_str"] as? String) ?? "l-\(idx)",
+                number: displayNum,
+                startTime: String((obj["hours"] as? String ?? "").prefix(5)).isEmpty ? "Урок \(displayNum)" : String((obj["hours"] as? String ?? "").prefix(5)),
+                endTime: "",
                 subject: subject,
                 room: (obj["place"] as? String) ?? "—",
                 teacher: (obj["teacherName"] as? String) ?? "",
                 topic: (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                homeworkSummary: nil,
-                hasAttachments: false,
+                homeworkSummary: hwText,
+                hasAttachments: hasFiles,
                 grades: grades.filter { $0.date == date && $0.subject == subject }
             )
-            byDate[date] = current + [lesson]
+            byDate[date] = (byDate[date] ?? []) + [lesson]
         }
 
-        let calendar = Calendar(identifier: .gregorian)
         let isoFmt = DateFormatter()
         isoFmt.dateFormat = "yyyy-MM-dd"
         let fullFmt = DateFormatter()
         fullFmt.locale = Locale(identifier: "ru_RU")
-        fullFmt.dateFormat = "EEEE"
+        fullFmt.dateFormat = "EEEE, d MMM"
         let shortFmt = DateFormatter()
         shortFmt.locale = Locale(identifier: "ru_RU")
         shortFmt.dateFormat = "EE"
 
-        return (0..<6).compactMap { offset in
-            let d = calendar.date(byAdding: .day, value: offset, to: mondayDate) ?? mondayDate
-            let iso = isoFmt.string(from: d)
-            guard let lessons = byDate[iso], !lessons.isEmpty else { return nil }
+        return byDate.keys.sorted().map { iso in
+            let d = isoFmt.date(from: iso) ?? Date()
+            let lessons = (byDate[iso] ?? []).sorted { $0.number < $1.number }
             return DaySchedule(
                 date: iso,
                 dayOfWeek: fullFmt.string(from: d).capitalized,
                 shortDay: shortFmt.string(from: d).capitalized,
-                lessons: lessons.sorted { $0.number < $1.number }
+                lessons: lessons
             )
         }
     }

@@ -212,14 +212,12 @@ object DnevnikRuRepository {
         val personId = me.optLong("personId", 0L)
         if (personId == 0L) return null
 
-        val fullName = listOfNotNull(
-            me.optString("lastName").takeIf { it.isNotBlank() },
-            me.optString("firstName").takeIf { it.isNotBlank() },
-        ).joinToString(" ").ifBlank { me.optString("shortName", "Ученик") }
+        val fullName = me.optString("shortName").takeIf { it.isNotBlank() }
+            ?: me.optString("login", "Ученик")
 
         val membershipsRaw = httpGet(
             "https://api.dnevnik.ru/v2/persons/$personId/school-memberships",
-            cookies,
+            "",
             token,
         )
         val memberships = JSONArray(membershipsRaw)
@@ -229,41 +227,46 @@ object DnevnikRuRepository {
             errorMessage = "Профиль найден ($fullName), но не найдена привязка к школе.",
         )
 
-        val schoolName = firstMembership.optJSONObject("school")?.optString("name") ?: "Школа"
-        val groupObj = firstMembership.optJSONObject("group")
-        val groupId = groupObj?.optLong("id", 0L) ?: 0L
-        val className = groupObj?.optString("name") ?: "Класс"
+        val schoolObj = firstMembership.optJSONObject("school")
+        val schoolId = schoolObj?.optString("id_str").orEmpty()
+        val schoolName = schoolObj?.optString("name") ?: "Школа"
+        val eduGroup = firstMembership.optJSONArray("eduGroupMemberships")
+            ?.optJSONObject(0)?.optJSONObject("eduGroup")
+            ?: firstMembership.optJSONObject("group")
+        val groupId = eduGroup?.optString("id_str").orEmpty()
+        val className = eduGroup?.optString("name") ?: "Класс"
 
-        val monday = LocalDate.now().with(DayOfWeek.MONDAY)
-        val saturday = monday.plusDays(5)
+        val today = LocalDate.now()
+        val start = today.minusDays(14)
+        val end = today.plusDays(7)
 
         val marksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$monday/$saturday",
-                cookies,
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$start/$end",
+                "",
                 token,
             )
         }.getOrNull()
 
         val lessonsRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/lessons/$monday/$saturday",
-                cookies,
+                "https://api.dnevnik.ru/v2/edu-groups/$groupId/lessons/$start/$end",
+                "",
                 token,
             )
         }.getOrNull()
 
         val homeworksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/homeworks?startDate=$monday&endDate=$saturday",
-                cookies,
+                "https://api.dnevnik.ru/v2/persons/$personId/school/$schoolId/homeworks?startDate=$start&endDate=$end",
+                "",
                 token,
             )
         }.getOrNull()
 
         val grades = parseMarks(marksRaw)
         val homework = parseHomeworks(homeworksRaw)
-        val schedule = parseLessons(lessonsRaw, monday, grades)
+        val schedule = parseLessons(lessonsRaw, start, grades)
 
         return LiveLoadResult(
             snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework),
