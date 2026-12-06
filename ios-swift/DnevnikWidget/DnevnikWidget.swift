@@ -1,3 +1,4 @@
+import Security
 import SwiftUI
 import WidgetKit
 
@@ -64,6 +65,19 @@ struct DiaryWidgetProvider: TimelineProvider {
             }
         }
         if let data = UserDefaults(suiteName: suiteName)?.data(forKey: "widget.payload.json"),
+           let payload = try? JSONDecoder().decode(SharedWidgetPayload.self, from: data) {
+            return payload
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ru.dnevnikplus.widget",
+            kSecAttrAccount as String: "snapshot",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data,
            let payload = try? JSONDecoder().decode(SharedWidgetPayload.self, from: data) {
             return payload
         }

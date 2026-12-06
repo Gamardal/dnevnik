@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import UserNotifications
 import WidgetKit
 
@@ -437,6 +438,7 @@ final class DiaryStore: ObservableObject {
                 try? encoded.write(to: fileURL, options: .atomic)
             }
             UserDefaults(suiteName: suiteName)?.set(encoded, forKey: "widget.payload.json")
+            saveWidgetPayloadToKeychain(encoded)
         }
 
         let defaults = UserDefaults(suiteName: suiteName)
@@ -450,6 +452,19 @@ final class DiaryStore: ObservableObject {
         defaults?.set(targetDay?.lessons.count ?? 0, forKey: "widget.lessonsCount")
         defaults?.set(avgStr, forKey: "widget.weightedAvg")
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private func saveWidgetPayloadToKeychain(_ data: Data) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ru.dnevnikplus.widget",
+            kSecAttrAccount as String: "snapshot",
+        ]
+        SecItemDelete(query as CFDictionary)
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(addQuery as CFDictionary, nil)
     }
 
     private func resolveSemesterBounds(groupId: String, token: String) async -> (String, String) {
