@@ -406,11 +406,72 @@ object DnevnikRuRepository {
 
     private fun parseHomeworks(raw: String?): List<HomeworkItem> {
         if (raw.isNullOrBlank()) return emptyList()
-        val arr = runCatching {
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("[")) JSONArray(trimmed)
-            else JSONObject(trimmed).optJSONArray("works") ?: JSONArray()
-        }.getOrNull() ?: return emptyList()
+        val trimmed = raw.trim()
+        val root = if (trimmed.startsWith("{")) runCatching { JSONObject(trimmed) }.getOrNull() else null
+        val arr = if (root != null) {
+            root.optJSONArray("works") ?: JSONArray()
+        } else {
+            runCatching { JSONArray(trimmed) }.getOrNull() ?: JSONArray()
+        }
+
+        val subjectById = mutableMapOf<String, String>()
+        val subjectsArr = root?.optJSONArray("subjects") ?: JSONArray()
+        for (s in 0 until subjectsArr.length()) {
+            val so = subjectsArr.optJSONObject(s) ?: continue
+            val sid = so.optString("id_str").ifBlank { so.optString("id") }
+            val name = so.optString("name")
+            if (sid.isNotBlank() && name.isNotBlank()) subjectById[sid] = name
+        }
+
+        val lessonSubjectById = mutableMapOf<String, String>()
+        val lessonsArr = root?.optJSONArray("lessons") ?: JSONArray()
+        for (l in 0 until lessonsArr.length()) {
+            val lo = lessonsArr.optJSONObject(l) ?: continue
+            val lid = lo.optString("id_str").ifBlank { lo.optString("id") }
+            val sid = lo.optString("subjectId_str").ifBlank { lo.optString("subjectId") }
+            val sName = subjectById[sid]
+            if (lid.isNotBlank() && !sName.isNullOrBlank()) lessonSubjectById[lid] = sName
+        }
+
+        val fileById = mutableMapOf<String, Attachment>()
+        val rootFiles = root?.optJSONArray("files") ?: JSONArray()
+        for (j in 0 until rootFiles.length()) {
+            val f = rootFiles.optJSONObject(j) ?: continue
+            val fid = f.optString("id_str").ifBlank { f.optString("id", "att-$j") }
+            val dlUrl = f.optString("downloadUrl").ifBlank { f.optString("url") }
+            val urlExt = dlUrl.substringAfterLast('.', "").substringBefore('?').lowercase()
+            val typeExt = f.optString("type").lowercase()
+            val ext = urlExt.ifBlank { typeExt }
+            val rawName = f.optString("name", "Файл")
+            val finalName = if (ext.isNotBlank() && !rawName.lowercase().endsWith(".$ext")) {
+                "$rawName.$ext"
+            } else {
+                rawName
+            }
+            val sizeBytes = f.optLong("size", 1024L)
+            val sizeLabel = if (sizeBytes >= 1_048_576L) {
+                String.format(Locale.US, "%.1f МБ", sizeBytes / 1_048_576.0)
+            } else {
+                "${(sizeBytes / 1024L).coerceAtLeast(1)} КБ"
+            }
+            val mime = f.optString("mimeType").ifBlank {
+                when (ext) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "png" -> "image/png"
+                    "pdf" -> "application/pdf"
+                    "txt" -> "text/plain"
+                    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    else -> "application/octet-stream"
+                }
+            }
+            fileById[fid] = Attachment(
+                id = fid,
+                name = finalName,
+                sizeLabel = sizeLabel,
+                mimeType = mime,
+                url = dlUrl,
+            )
+        }
 
         val result = mutableListOf<HomeworkItem>()
         for (i in 0 until arr.length()) {
@@ -418,48 +479,25 @@ object DnevnikRuRepository {
             val filesArr = obj.optJSONArray("files") ?: JSONArray()
             val attachments = mutableListOf<Attachment>()
             for (j in 0 until filesArr.length()) {
-                val f = filesArr.optJSONObject(j) ?: continue
-                val dlUrl = f.optString("downloadUrl").ifBlank { f.optString("url") }
-                val urlExt = dlUrl.substringAfterLast('.', "").substringBefore('?').lowercase()
-                val typeExt = f.optString("type").lowercase()
-                val ext = urlExt.ifBlank { typeExt }
-                val rawName = f.optString("name", "Файл")
-                val finalName = if (ext.isNotBlank() && !rawName.lowercase().endsWith(".$ext")) {
-                    "$rawName.$ext"
+                val elemObj = filesArr.optJSONObject(j)
+                if (elemObj != null) {
+                    val fid = elemObj.optString("id_str").ifBlank { elemObj.optString("id", "att-$i-$j") }
+                    fileById[fid]?.let { attachments.add(it) }
                 } else {
-                    rawName
+                    val fid = filesArr.optString(j)
+                    fileById[fid]?.let { attachments.add(it) }
                 }
-                val sizeBytes = f.optLong("size", 1024L)
-                val sizeLabel = if (sizeBytes >= 1_048_576L) {
-                    String.format(Locale.US, "%.1f МБ", sizeBytes / 1_048_576.0)
-                } else {
-                    "${(sizeBytes / 1024L).coerceAtLeast(1)} КБ"
-                }
-                val mime = f.optString("mimeType").ifBlank {
-                    when (ext) {
-                        "jpg", "jpeg" -> "image/jpeg"
-                        "png" -> "image/png"
-                        "pdf" -> "application/pdf"
-                        "txt" -> "text/plain"
-                        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                        else -> "application/octet-stream"
-                    }
-                }
-                attachments.add(
-                    Attachment(
-                        id = f.optString("id_str").ifBlank { f.optString("id", "att-$i-$j") },
-                        name = finalName,
-                        sizeLabel = sizeLabel,
-                        mimeType = mime,
-                        url = dlUrl,
-                    ),
-                )
             }
+            val lid = obj.optString("lesson_str").ifBlank { obj.optString("lesson") }
+            val sid = obj.optString("subjectId_str").ifBlank { obj.optString("subjectId") }
+            val subjectName = subjectById[sid]
+                ?: lessonSubjectById[lid]
+                ?: obj.optJSONObject("subject")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("subjectName", "Предмет")
             result.add(
                 HomeworkItem(
-                    id = obj.optString("id", "hw-$i"),
-                    subject = obj.optJSONObject("subject")?.optString("name")
-                        ?: obj.optString("subjectName", "Предмет"),
+                    id = obj.optString("id_str").ifBlank { obj.optString("id", "hw-$i") },
+                    subject = subjectName,
                     dateAssigned = obj.optString("sentDate", "").take(10),
                     dueDate = obj.optString("targetDate", "").take(10),
                     text = obj.optString("text", "Задание без описания"),

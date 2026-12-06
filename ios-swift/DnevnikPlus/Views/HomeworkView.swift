@@ -34,7 +34,8 @@ struct HomeworkView: View {
     }
 
     private var filteredItems: [HomeworkItem] {
-        let base = showAllMonths
+        // When user selects "С файлами", always show across the whole semester so no files are hidden
+        let base = (showAllMonths || filter == .files)
             ? store.homework
             : store.homework.filter { $0.dueDate.hasPrefix(currentMonthPrefix) || $0.dateAssigned.hasPrefix(currentMonthPrefix) }
         switch filter {

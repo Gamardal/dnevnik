@@ -331,21 +331,29 @@ internal fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
         snapshot.schedule.firstOrNull { it.date > today && it.lessons.isNotEmpty() } ?: snapshot.schedule.lastOrNull()
     }
 
-    val targetLesson = if (targetDay?.date == today) {
-        targetDay.lessons.firstOrNull { (it.endTime.ifBlank { it.startTime }) > nowHHMM } ?: targetDay.lessons.firstOrNull()
+    val upcomingLessons = if (targetDay?.date == today) {
+        targetDay.lessons.filter { (it.endTime.ifBlank { it.startTime }) > nowHHMM }
+            .ifEmpty { targetDay.lessons }
     } else {
-        targetDay?.lessons?.firstOrNull()
+        targetDay?.lessons.orEmpty()
+    }
+
+    val firstLesson = upcomingLessons.firstOrNull()
+    val extraLines = upcomingLessons.drop(1).take(2).joinToString("\n") { l ->
+        val t = l.startTime.ifBlank { "${l.number} ур." }
+        "$t • ${l.subject}"
     }
 
     val isNextDay = (targetDay?.date ?: today) > today
     val dayTitle = (if (isNextDay) "След. • " else "") + (targetDay?.dayOfWeek ?: "Дневник+")
     val avg = GradeUtils.calculateWeightedAverage(snapshot.grades)
-    val timeText = listOfNotNull(targetLesson?.startTime, targetLesson?.endTime).filter { it.isNotBlank() }.joinToString(" – ")
+    val firstTime = listOfNotNull(firstLesson?.startTime, firstLesson?.endTime).filter { it.isNotBlank() }.joinToString(" – ")
+    val detailsText = listOf(firstTime, extraLines).filter { it.isNotBlank() }.joinToString("\n")
 
     context.getSharedPreferences("dnevnik_widget", Context.MODE_PRIVATE).edit()
         .putString("dayTitle", dayTitle)
-        .putString("nextSubject", targetLesson?.subject ?: "Нет уроков")
-        .putString("nextTime", timeText)
+        .putString("nextSubject", firstLesson?.subject ?: "Нет уроков")
+        .putString("nextTime", detailsText)
         .putString("avg", if (avg > 0) String.format(Locale.US, "%.2f", avg) else "—")
         .apply()
 

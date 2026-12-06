@@ -90,7 +90,7 @@ fun HomeworkScreen(
     }
 
     val filtered = remember(homework, filter, showAllMonths) {
-        val base = if (showAllMonths) {
+        val base = if (showAllMonths || filter == HwFilter.FILES) {
             homework
         } else {
             homework.filter { it.dueDate.startsWith(currentMonthPrefix) || it.dateAssigned.startsWith(currentMonthPrefix) }

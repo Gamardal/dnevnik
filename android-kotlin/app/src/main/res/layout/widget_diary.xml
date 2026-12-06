@@ -18,7 +18,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="Дневник+"
-            android:textColor="#475569"
+            android:textColor="#2563EB"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -39,7 +39,7 @@
         android:layout_marginTop="4dp"
         android:text="Откройте приложение"
         android:textColor="#0F172A"
-        android:textSize="16sp"
+        android:textSize="14sp"
         android:textStyle="bold" />
 
     <TextView
@@ -48,6 +48,6 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:text=""
-        android:textColor="#64748B"
+        android:textColor="#475569"
         android:textSize="12sp" />
 </LinearLayout>
