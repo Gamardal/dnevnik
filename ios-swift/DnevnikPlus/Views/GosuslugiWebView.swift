@@ -119,7 +119,15 @@ private struct GosuslugiWebView: UIViewRepresentable {
             let matched = urlToken != nil || parent.callbackPatterns.contains {
                 urlString.localizedCaseInsensitiveContains($0)
             }
-            guard matched, !captured else { return }
+            if !matched {
+                if urlString.localizedCaseInsensitiveContains("login.dnevnik.ru/oauth2") {
+                    webView.evaluateJavaScript(
+                        "if(document.body && document.body.innerText.indexOf('не разрешенные') !== -1){ window.location.href='https://login.dnevnik.ru/login'; }"
+                    )
+                }
+                return
+            }
+            guard !captured else { return }
             captured = true
 
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in

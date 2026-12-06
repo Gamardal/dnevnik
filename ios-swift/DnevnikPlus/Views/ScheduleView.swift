@@ -1,8 +1,10 @@
 import SwiftUI
+import WebKit
 
 struct ScheduleView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var selectedIndex = 0
+    @State private var showPortalSheet = false
 
     private var activeDay: DaySchedule? {
         guard store.schedule.indices.contains(selectedIndex) else {
@@ -58,6 +60,30 @@ struct ScheduleView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .padding(.horizontal)
+                    }
+
+                    if store.isLoadingData {
+                        ProgressView("Загрузка расписания...")
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                    }
+
+                    if let error = store.loadError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                            HStack {
+                                Button("Обновить") { store.refresh() }
+                                    .buttonStyle(.bordered)
+                                Button("Открыть портал") { showPortalSheet = true }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .padding()
+                        .background(Color.red.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                         .padding(.horizontal)
                     }
 
@@ -156,12 +182,62 @@ struct ScheduleView: View {
                             }
                         }
                         .padding(.horizontal)
+                    } else if !store.isLoadingData && store.loadError == nil {
+                        VStack(spacing: 12) {
+                            Text("Расписание пока пустое")
+                                .font(.headline)
+                            Text("Нажмите «Обновить» или откройте портал с вашей сессией Госуслуг.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            HStack {
+                                Button("Обновить") { store.refresh() }
+                                    .buttonStyle(.bordered)
+                                if store.session?.isDemo == false {
+                                    Button("Открыть портал") { showPortalSheet = true }
+                                        .buttonStyle(.borderedProminent)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
                     }
                 }
                 .padding(.vertical, 10)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Расписание")
+            .sheet(isPresented: $showPortalSheet) {
+                LivePortalSheet()
+            }
         }
     }
+}
+
+private struct LivePortalSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: DiaryStore
+
+    var body: some View {
+        NavigationStack {
+            PortalWebView(url: URL(string: store.session?.serverUrl ?? "https://dnevnik.ru/userfeed") ?? URL(string: "https://dnevnik.ru/userfeed")!)
+                .navigationTitle("Портал")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+private struct PortalWebView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> WKWebView {
+        let webView = WKWebView()
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
