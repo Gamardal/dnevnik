@@ -553,12 +553,36 @@ object DnevnikRuRepository {
         return result
     }
 
+    private fun resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String): String {
+        return runCatching {
+            val url = "https://schools.dnevnik.ru/v2/lesson?school=$schoolId&lesson=$firstLessonId"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                connectTimeout = 10_000
+                readTimeout = 10_000
+            }
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location").orEmpty()
+            conn.disconnect()
+            if (code in 300..399 && loc.contains("/lesson")) {
+                val clean = loc.substringBefore('?')
+                if (clean.startsWith("http")) clean else "https://schools.dnevnik.ru$clean"
+            } else {
+                "https://schools.dnevnik.ru/v2/lesson"
+            }
+        }.getOrDefault("https://schools.dnevnik.ru/v2/lesson")
+    }
+
     private suspend fun fetchLessonAttachments(
         schoolId: String,
         lessonIds: List<String>,
         cookies: String,
     ): Map<String, List<Attachment>> = coroutineScope {
         if (lessonIds.isEmpty()) return@coroutineScope emptyMap()
+        val baseUrl = resolveLessonBaseUrl(schoolId, lessonIds.first(), cookies)
         val semaphore = Semaphore(10)
         val fileRegex = Regex(
             """<a[^>]+href="(https://[^"]*csdnevnik\.ru/[^"]+)"[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>""",
@@ -569,7 +593,7 @@ object DnevnikRuRepository {
                 semaphore.withPermit {
                     val found = runCatching {
                         val html = httpGet(
-                            "https://schools.dnevnik.ru/v2/lesson?school=$schoolId&lesson=$lid",
+                            "$baseUrl?school=$schoolId&lesson=$lid",
                             cookies,
                             null,
                         )
