@@ -6,18 +6,35 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    PRODUCT_NAME: DnevnikPlus
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
-    INFOPLIST_FILE: DnevnikPlus/Info.plist
 targets:
   DnevnikPlus:
     type: application
     platform: iOS
     sources:
       - path: DnevnikPlus
+    entitlements:
+      path: DnevnikPlus/DnevnikPlus.entitlements
     settings:
       base:
+        PRODUCT_NAME: DnevnikPlus
+        INFOPLIST_FILE: DnevnikPlus/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikplus.app
         CODE_SIGNING_ALLOWED: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: DnevnikWidget
+  DnevnikWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DnevnikWidget
+    entitlements:
+      path: DnevnikWidget/DnevnikWidget.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: DnevnikWidget
+        INFOPLIST_FILE: DnevnikWidget/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikplus.app.widget
+        CODE_SIGNING_ALLOWED: NO

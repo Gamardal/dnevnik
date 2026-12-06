@@ -5,7 +5,21 @@ import UniformTypeIdentifiers
 struct HomeworkView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var filter: HwFilter = .all
+    @State private var showAllMonths = false
     @State private var previewURL: URL?
+
+    private var currentMonthPrefix: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM"
+        return fmt.string(from: Date())
+    }
+
+    private var currentMonthName: String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "ru_RU")
+        fmt.dateFormat = "LLLL"
+        return fmt.string(from: Date()).capitalized
+    }
     @State private var errorMessage: String?
     @State private var uploadTargetHwId: String?
     @State private var showFileImporter = false
@@ -20,11 +34,14 @@ struct HomeworkView: View {
     }
 
     private var filteredItems: [HomeworkItem] {
+        let base = showAllMonths
+            ? store.homework
+            : store.homework.filter { $0.dueDate.hasPrefix(currentMonthPrefix) || $0.dateAssigned.hasPrefix(currentMonthPrefix) }
         switch filter {
-        case .all: return store.homework
-        case .pending: return store.homework.filter { !$0.isCompleted }
-        case .files: return store.homework.filter { !$0.attachments.isEmpty }
-        case .done: return store.homework.filter { $0.isCompleted }
+        case .all: return base
+        case .pending: return base.filter { !$0.isCompleted }
+        case .files: return base.filter { !$0.attachments.isEmpty }
+        case .done: return base.filter { $0.isCompleted }
         }
     }
 
@@ -185,6 +202,14 @@ struct HomeworkView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Задания")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(showAllMonths ? "Весь семестр" : currentMonthName) {
+                        showAllMonths.toggle()
+                    }
+                    .font(.subheadline.bold())
+                }
+            }
             .quickLookPreview($previewURL)
             .fileImporter(
                 isPresented: $showFileImporter,

@@ -3,9 +3,13 @@ name: Build Native Android & iOS
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-android:
@@ -33,11 +37,14 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Rename APK for Release
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/DnevnikPlus-Android.apk
+
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: DnevnikPlus-Android-APK
-          path: android-kotlin/app/build/outputs/apk/debug/app-debug.apk
+          path: android-kotlin/app/build/outputs/apk/debug/DnevnikPlus-Android.apk
 
   build-ios:
     name: iOS (Swift IPA)
@@ -80,3 +87,29 @@ jobs:
         with:
           name: DnevnikPlus-iOS-IPA
           path: ios-swift/build/DnevnikPlus-iOS-unsigned.ipa
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-android, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: DnevnikPlus-Android-APK
+          path: release-assets
+
+      - name: Download iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: DnevnikPlus-iOS-IPA
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/DnevnikPlus-Android.apk
+            release-assets/DnevnikPlus-iOS-unsigned.ipa

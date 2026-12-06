@@ -3,32 +3,66 @@ import SwiftUI
 struct GradesView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var selectedTab = 0
+    @State private var showAllMonths = false
+
+    private var currentMonthPrefix: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM"
+        return fmt.string(from: Date())
+    }
+
+    private var currentMonthName: String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "ru_RU")
+        fmt.dateFormat = "LLLL"
+        return fmt.string(from: Date()).capitalized
+    }
+
+    private var visibleGrades: [Grade] {
+        if showAllMonths { return store.grades }
+        let prefix = currentMonthPrefix
+        return store.grades.filter { $0.date.hasPrefix(prefix) }
+    }
 
     private var overallWeighted: Double {
-        GradeUtils.calculateWeightedAverage(store.grades)
+        GradeUtils.calculateWeightedAverage(visibleGrades)
     }
 
     private var sortedGrades: [Grade] {
-        store.grades.sorted { $0.date > $1.date }
+        visibleGrades.sorted { $0.date > $1.date }
     }
 
     private var summaries: [SubjectSummary] {
-        GradeUtils.groupBySubject(store.grades, allSubjects: store.allSubjects)
+        GradeUtils.groupBySubject(visibleGrades, allSubjects: store.allSubjects)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
                 HStack {
-                    Text("Средневзвешенный балл:")
-                        .font(.footnote.bold())
-                        .foregroundStyle(.secondary)
+                    Button {
+                        showAllMonths.toggle()
+                    } label: {
+                        Label(
+                            showAllMonths ? "Весь семестр" : currentMonthName,
+                            systemImage: showAllMonths ? "calendar" : "calendar.circle.fill"
+                        )
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(showAllMonths ? Color.secondary.opacity(0.14) : Color.blue.opacity(0.12))
+                        .foregroundStyle(showAllMonths ? Color.primary : Color.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
                     Spacer()
-                    Text(String(format: "%.2f", overallWeighted))
-                        .font(.headline.bold())
+
+                    Text("Ср. взвеш.: \(String(format: "%.2f", overallWeighted))")
+                        .font(.subheadline.bold())
                         .foregroundStyle(.blue)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(Color.blue.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }

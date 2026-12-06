@@ -59,6 +59,12 @@ fun HomeworkScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(HwFilter.ALL) }
+    var showAllMonths by remember { mutableStateOf(false) }
+    val currentMonthPrefix = remember { java.time.LocalDate.now().toString().take(7) }
+    val currentMonthName = remember {
+        java.time.LocalDate.now().month.getDisplayName(java.time.format.TextStyle.FULL_STANDALONE, java.util.Locale("ru"))
+            .replaceFirstChar { it.uppercase() }
+    }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
     var uploadingHwIds by remember { mutableStateOf(setOf<String>()) }
@@ -83,12 +89,17 @@ fun HomeworkScreen(
         }
     }
 
-    val filtered = remember(homework, filter) {
+    val filtered = remember(homework, filter, showAllMonths) {
+        val base = if (showAllMonths) {
+            homework
+        } else {
+            homework.filter { it.dueDate.startsWith(currentMonthPrefix) || it.dateAssigned.startsWith(currentMonthPrefix) }
+        }
         when (filter) {
-            HwFilter.ALL -> homework
-            HwFilter.PENDING -> homework.filter { !it.isCompleted }
-            HwFilter.FILES -> homework.filter { it.attachments.isNotEmpty() }
-            HwFilter.DONE -> homework.filter { it.isCompleted }
+            HwFilter.ALL -> base
+            HwFilter.PENDING -> base.filter { !it.isCompleted }
+            HwFilter.FILES -> base.filter { it.attachments.isNotEmpty() }
+            HwFilter.DONE -> base.filter { it.isCompleted }
         }
     }
 
@@ -115,6 +126,13 @@ fun HomeworkScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item {
+                FilterChip(
+                    selected = !showAllMonths,
+                    onClick = { showAllMonths = !showAllMonths },
+                    label = { Text(if (showAllMonths) "Весь семестр" else currentMonthName) },
+                )
+            }
             items(HwFilter.entries) { item ->
                 FilterChip(
                     selected = filter == item,

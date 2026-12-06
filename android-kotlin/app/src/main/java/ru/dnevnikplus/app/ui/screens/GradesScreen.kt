@@ -21,14 +21,27 @@ import ru.dnevnikplus.app.model.GradeUtils
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
 import ru.dnevnikplus.app.ui.theme.gradeColor
 import ru.dnevnikplus.app.ui.theme.weightColor
+import java.time.LocalDate
+import java.time.format.TextStyle
 import java.util.Locale
 
 @Composable
 fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val overallWeighted = remember(grades) { GradeUtils.calculateWeightedAverage(grades) }
-    val sortedGrades = remember(grades) { grades.sortedByDescending { it.date } }
-    val summaries = remember(grades, allSubjects) { GradeUtils.groupBySubject(grades, allSubjects) }
+    var showAllMonths by remember { mutableStateOf(false) }
+
+    val currentMonthPrefix = remember { LocalDate.now().toString().take(7) }
+    val currentMonthName = remember {
+        LocalDate.now().month.getDisplayName(TextStyle.FULL_STANDALONE, Locale("ru"))
+            .replaceFirstChar { it.uppercase() }
+    }
+    val visibleGrades = remember(grades, showAllMonths) {
+        if (showAllMonths) grades else grades.filter { it.date.startsWith(currentMonthPrefix) }
+    }
+
+    val overallWeighted = remember(visibleGrades) { GradeUtils.calculateWeightedAverage(visibleGrades) }
+    val sortedGrades = remember(visibleGrades) { visibleGrades.sortedByDescending { it.date } }
+    val summaries = remember(visibleGrades, allSubjects) { GradeUtils.groupBySubject(visibleGrades, allSubjects) }
 
     Column(
         modifier = Modifier
@@ -48,17 +61,24 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = String.format(Locale.US, "Ср. взвеш.: %.2f", overallWeighted),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                    selected = !showAllMonths,
+                    onClick = { showAllMonths = !showAllMonths },
+                    label = { Text(if (showAllMonths) "Весь семестр" else currentMonthName, fontSize = 12.sp) },
                 )
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.2f", overallWeighted),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
 

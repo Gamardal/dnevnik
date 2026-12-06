@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 
 @MainActor
 final class DiaryStore: ObservableObject {
@@ -306,6 +307,27 @@ final class DiaryStore: ObservableObject {
         self.grades = parsedGrades
         self.homework = parsedHomework.sorted { $0.dueDate > $1.dueDate }
         self.schedule = parsedSchedule
+        syncWidgetData()
+    }
+
+    private func syncWidgetData() {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let today = fmt.string(from: Date())
+        let targetDay = schedule.first(where: { $0.date == today })
+            ?? schedule.first(where: { $0.date >= today })
+            ?? schedule.last
+
+        let avg = GradeUtils.calculateWeightedAverage(grades)
+        let defaults = UserDefaults(suiteName: "group.ru.dnevnikplus.app")
+        defaults?.set(targetDay?.dayOfWeek ?? "Дневник+", forKey: "widget.dayTitle")
+        defaults?.set(targetDay?.lessons.first?.subject ?? "Нет уроков", forKey: "widget.nextSubject")
+        let firstLesson = targetDay?.lessons.first
+        let timeText = [firstLesson?.startTime, firstLesson?.endTime].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " – ")
+        defaults?.set(timeText, forKey: "widget.nextTime")
+        defaults?.set(targetDay?.lessons.count ?? 0, forKey: "widget.lessonsCount")
+        defaults?.set(avg > 0 ? String(format: "%.2f", avg) : "—", forKey: "widget.weightedAvg")
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func resolveSemesterBounds(groupId: String, token: String) async -> (String, String) {
