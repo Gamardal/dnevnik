@@ -256,8 +256,26 @@ private fun DnevnikPlusRoot() {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("Живой портал (${activeSession.regionName})", fontSize = 14.sp)
-                                TextButton(onClick = { showLivePortal = false }) {
-                                    Text("Назад")
+                                TextButton(
+                                    onClick = {
+                                        val cm = android.webkit.CookieManager.getInstance()
+                                        val merged = listOf(
+                                            "https://dnevnik.ru",
+                                            "https://schools.dnevnik.ru",
+                                            "https://login.dnevnik.ru",
+                                        ).mapNotNull { cm.getCookie(it) }
+                                            .filter { it.isNotBlank() }
+                                            .joinToString("; ")
+                                        if (merged.isNotBlank()) {
+                                            val updated = activeSession.copy(cookies = merged)
+                                            session = updated
+                                            SessionStorage.save(context, updated)
+                                            refreshSessionData(updated)
+                                        }
+                                        showLivePortal = false
+                                    },
+                                ) {
+                                    Text("Готово")
                                 }
                             }
                             AndroidView(
@@ -418,6 +436,7 @@ internal fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
     val manager = AppWidgetManager.getInstance(context)
     val ids = manager.getAppWidgetIds(ComponentName(context, DiaryWidgetProvider::class.java))
     if (ids.isNotEmpty()) {
+        DiaryWidgetProvider().onUpdate(context, manager, ids)
         val intent = Intent(context, DiaryWidgetProvider::class.java).apply {
             action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)

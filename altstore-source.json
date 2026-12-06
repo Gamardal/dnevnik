@@ -15,10 +15,10 @@
       "tintColor": "2563EB",
       "versions": [
         {
-          "version": "1.0.9",
+          "version": "1.0.10",
           "date": "2026-12-06",
           "size": 2500000,
-          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.9/DnevnikPlus-iOS-unsigned.ipa",
+          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.10/DnevnikPlus-iOS-unsigned.ipa",
           "localizedDescription": "Файлы уроков в расписании, автообновление и объединение с TrollStore / AltStore / SideStore.",
           "minOSVersion": "16.0"
         }

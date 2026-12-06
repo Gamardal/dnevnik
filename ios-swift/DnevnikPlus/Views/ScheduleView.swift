@@ -306,7 +306,28 @@ private struct LivePortalSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Закрыть") { dismiss() }
+                        Button("Готово") {
+                            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                                let header = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                                DispatchQueue.main.async {
+                                    if !header.isEmpty, let cur = store.session {
+                                        let updated = AuthSession(
+                                            systemId: cur.systemId,
+                                            regionName: cur.regionName,
+                                            serverUrl: cur.serverUrl,
+                                            accessToken: cur.accessToken,
+                                            cookies: header,
+                                            studentName: cur.studentName,
+                                            schoolName: cur.schoolName,
+                                            className: cur.className,
+                                            isDemo: cur.isDemo
+                                        )
+                                        store.login(session: updated)
+                                    }
+                                    dismiss()
+                                }
+                            }
+                        }
                     }
                 }
         }
