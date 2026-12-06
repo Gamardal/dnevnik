@@ -210,7 +210,7 @@ object DnevnikRuRepository {
 
     private suspend fun fetchViaDnevnikApiV2(token: String, cookies: String): LiveLoadResult? {
         val meRaw = runCatching {
-            httpGet("https://api.dnevnik.ru/v2/users/me", cookies, token)
+            httpGet("https://api.dnevnik.ru/v2/users/me", "", token)
         }.getOrNull() ?: return null
 
         val me = runCatching { JSONObject(meRaw) }.getOrNull() ?: return null

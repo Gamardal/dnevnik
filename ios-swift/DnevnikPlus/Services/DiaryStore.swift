@@ -731,7 +731,26 @@ final class DiaryStore: ObservableObject {
         }
     }
 
+    private func resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String) async -> String {
+        guard let url = URL(string: "https://schools.dnevnik.ru/v2/lesson?school=\(schoolId)&lesson=\(firstLessonId)") else {
+            return "https://schools.dnevnik.ru/v2/lesson"
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue(cookies, forHTTPHeaderField: "Cookie")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let finalUrl = resp.url?.absoluteString,
+           let range = finalUrl.range(of: "/r/[^/]+/lesson", options: .regularExpression) {
+            let prefix = String(finalUrl[range])
+            return "https://schools.dnevnik.ru/v2\(prefix)"
+        }
+        return "https://schools.dnevnik.ru/v2/lesson"
+    }
+
     private func fetchLessonAttachments(schoolId: String, lessonIds: [String], cookies: String) async -> [String: [Attachment]] {
+        guard let firstId = lessonIds.first else { return [:] }
+        let baseUrl = await resolveLessonBaseUrl(schoolId: schoolId, firstLessonId: firstId, cookies: cookies)
         let pattern = #"<a[^>]+href="(https://[^"]*csdnevnik\.ru/[^"]+)"[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else {
             return [:]
@@ -746,7 +765,7 @@ final class DiaryStore: ObservableObject {
             await withTaskGroup(of: (String, [Attachment]).self) { group in
                 for lid in chunk {
                     group.addTask {
-                        guard let url = URL(string: "https://schools.dnevnik.ru/v2/lesson?school=\(schoolId)&lesson=\(lid)") else {
+                        guard let url = URL(string: "\(baseUrl)?school=\(schoolId)&lesson=\(lid)") else {
                             return (lid, [])
                         }
                         var req = URLRequest(url: url)
