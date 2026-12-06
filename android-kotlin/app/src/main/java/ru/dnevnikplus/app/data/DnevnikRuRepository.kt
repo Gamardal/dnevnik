@@ -398,7 +398,10 @@ object DnevnikRuRepository {
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json, text/html, */*")
             if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-            if (!bearerToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearerToken")
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Access-Token", bearerToken)
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+            }
             connectTimeout = 15_000
             readTimeout = 20_000
         }

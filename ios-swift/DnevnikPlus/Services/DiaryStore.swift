@@ -125,6 +125,7 @@ final class DiaryStore: ObservableObject {
 
             do {
                 var request = URLRequest(url: URL(string: "https://api.dnevnik.ru/v2/users/me")!)
+                request.setValue(token, forHTTPHeaderField: "Access-Token")
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 if let cookies = activeSession.cookies {
                     request.setValue(cookies, forHTTPHeaderField: "Cookie")

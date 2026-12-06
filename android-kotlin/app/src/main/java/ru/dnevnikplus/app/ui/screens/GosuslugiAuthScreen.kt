@@ -167,14 +167,33 @@ fun GosuslugiAuthScreen(
                     }
 
                     webViewClient = object : WebViewClient() {
+                        private fun extractUrlToken(url: String): String? {
+                            return Regex("(?:[#?&])access_token=([^&]+)")
+                                .find(url)?.groupValues?.getOrNull(1)
+                                ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                        }
+
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?,
-                        ): Boolean = false
+                        ): Boolean {
+                            val reqUrl = request?.url?.toString() ?: return false
+                            val urlToken = extractUrlToken(reqUrl)
+                            if (!urlToken.isNullOrBlank()) {
+                                finishCapture(reqUrl, urlToken)
+                                return true
+                            }
+                            return false
+                        }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             val pageUrl = url ?: return
                             currentUrl = pageUrl
+                            val urlToken = extractUrlToken(pageUrl)
+                            if (!urlToken.isNullOrBlank()) {
+                                finishCapture(pageUrl, urlToken)
+                                return
+                            }
                             val matched = region.callbackUrlPatterns.any {
                                 pageUrl.contains(it, ignoreCase = true)
                             }

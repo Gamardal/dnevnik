@@ -115,7 +115,8 @@ private struct GosuslugiWebView: UIViewRepresentable {
             guard let urlString = webView.url?.absoluteString else { return }
             parent.onURLChange(urlString)
 
-            let matched = parent.callbackPatterns.contains {
+            let urlToken = extractToken(from: urlString)
+            let matched = urlToken != nil || parent.callbackPatterns.contains {
                 urlString.localizedCaseInsensitiveContains($0)
             }
             guard matched, !captured else { return }
@@ -124,12 +125,20 @@ private struct GosuslugiWebView: UIViewRepresentable {
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                 let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
                 webView.evaluateJavaScript("localStorage.getItem('access_token') || localStorage.getItem('token') || ''") { result, _ in
-                    let token = result as? String
+                    let jsToken = result as? String
+                    let finalToken = urlToken ?? (jsToken?.isEmpty == true ? nil : jsToken)
                     DispatchQueue.main.async {
-                        self.parent.onCapture(token?.isEmpty == true ? nil : token, cookieHeader.isEmpty ? nil : cookieHeader)
+                        self.parent.onCapture(finalToken, cookieHeader.isEmpty ? nil : cookieHeader)
                     }
                 }
             }
+        }
+
+        private func extractToken(from urlString: String) -> String? {
+            guard let range = urlString.range(of: "access_token=") else { return nil }
+            let after = urlString[range.upperBound...]
+            let token = after.split(separator: "&").first.map(String.init)
+            return token?.removingPercentEncoding
         }
     }
 }

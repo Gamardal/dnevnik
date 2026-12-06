@@ -23,8 +23,8 @@ object RegionCatalog {
             description = "Региональный электронный дневник с входом через ЕСИА Госуслуги",
             regionsExample = "СПб, Ленобласть, Пермский край, Новосибирская, Омская обл. и др.",
             portalUrl = "https://dnevnik.ru",
-            gosuslugiAuthUrl = "https://login.dnevnik.ru/login",
-            callbackUrlPatterns = listOf("dnevnik.ru/userfeed", "dnevnik.ru/currentprogress", "schools.dnevnik.ru", "children.dnevnik.ru"),
+            gosuslugiAuthUrl = "https://login.dnevnik.ru/oauth2?response_type=token&client_id=b8006d75-70a9-4291-885c-13d8511bb2ae&scope=CommonInfo,EducationalInfo,Files,FriendsAndRelatives",
+            callbackUrlPatterns = listOf("access_token="),
             badge = "Дневник.ру",
         ),
         RegionConfig(
