@@ -235,14 +235,20 @@ object DnevnikRuRepository {
             ?: firstMembership.optJSONObject("group")
         val groupId = eduGroup?.optString("id_str").orEmpty()
         val className = eduGroup?.optString("name") ?: "Класс"
+        val subjectsArr = eduGroup?.optJSONArray("subjects") ?: JSONArray()
+        val allSubjects = (0 until subjectsArr.length())
+            .mapNotNull { subjectsArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+            .distinct()
+            .sorted()
 
         val today = LocalDate.now()
         val start = today.minusDays(14)
+        val marksStart = today.minusDays(90)
         val end = today.plusDays(7)
 
         val marksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$start/$end",
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$marksStart/$end",
                 "",
                 token,
             )
@@ -269,7 +275,7 @@ object DnevnikRuRepository {
         val schedule = parseLessons(lessonsRaw, start, grades)
 
         return LiveLoadResult(
-            snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework),
+            snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework, allSubjects = allSubjects),
             studentName = fullName,
             schoolName = schoolName,
             className = className,

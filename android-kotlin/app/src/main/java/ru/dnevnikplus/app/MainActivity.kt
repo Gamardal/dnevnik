@@ -224,7 +224,7 @@ private fun DnevnikPlusRoot() {
                                     onRefresh = { refreshSessionData(activeSession) },
                                     onOpenLivePortal = { showLivePortal = true },
                                 )
-                                MainTab.GRADES -> GradesScreen(grades = snapshot.grades)
+                                MainTab.GRADES -> GradesScreen(grades = snapshot.grades, allSubjects = snapshot.allSubjects)
                                 MainTab.HOMEWORK -> HomeworkScreen(
                                     session = activeSession,
                                     homework = homework,

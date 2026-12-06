@@ -8,8 +8,14 @@ final class DiaryStore: ObservableObject {
     @Published var homework: [HomeworkItem] = []
     @Published var downloadedFiles: [String: URL] = [:]
     @Published var downloadingIds: Set<String> = []
+    @Published var uploadedFiles: [String: String] = [:]
+    @Published var uploadingHwIds: Set<String> = []
+    @Published var allSubjects: [String] = []
     @Published var isLoadingData = false
     @Published var loadError: String?
+
+    private var cachedPersonId: String = ""
+    private var cachedSchoolId: String = ""
 
     private let sessionKey = "dnevnikplus.session.v1"
 
@@ -100,6 +106,56 @@ final class DiaryStore: ObservableObject {
         return destURL
     }
 
+    func uploadHomeworkFile(homeworkId: String, fileURL: URL) async throws {
+        uploadingHwIds.insert(homeworkId)
+        defer { uploadingHwIds.remove(homeworkId) }
+
+        let didStartAccess = fileURL.startAccessingSecurityScopedResource()
+        defer { if didStartAccess { fileURL.stopAccessingSecurityScopedResource() } }
+
+        let fileData = try Data(contentsOf: fileURL)
+        let fileName = fileURL.lastPathComponent
+
+        if session?.isDemo == true || session?.systemId == .demo {
+            uploadedFiles[homeworkId] = fileName
+            return
+        }
+
+        guard let token = session.flatMap({ extractBearerToken(from: $0) }) else {
+            throw NSError(domain: "Dnevnik", code: 401, userInfo: [NSLocalizedDescriptionKey: "Нет токена авторизации"])
+        }
+
+        let uploadUrlString: String
+        if !cachedPersonId.isEmpty && !cachedSchoolId.isEmpty {
+            uploadUrlString = "https://api.dnevnik.ru/v2/persons/\(cachedPersonId)/school/\(cachedSchoolId)/homeworks/\(homeworkId)/files"
+        } else {
+            uploadUrlString = "https://api.dnevnik.ru/v2/files"
+        }
+
+        let boundary = "----DnevnikPlusBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        var request = URLRequest(url: URL(string: uploadUrlString)!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue(token, forHTTPHeaderField: "Access-Token")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+        body.append(fileData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "Dnevnik", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Ошибка отправки (\(http.statusCode)): \(msg.prefix(120))"])
+        }
+
+        uploadedFiles[homeworkId] = fileName
+    }
+
     private func loadDemoOrRegionalData() {
         guard let activeSession = session else { return }
         if activeSession.isDemo || activeSession.systemId == .demo {
@@ -171,6 +227,12 @@ final class DiaryStore: ObservableObject {
             ?? ""
         let className = eduGroup?["name"] as? String ?? currentSession.className
 
+        self.cachedPersonId = personId
+        self.cachedSchoolId = schoolId
+        let subjectsArr = eduGroup?["subjects"] as? [[String: Any]] ?? []
+        let extractedSubjects = subjectsArr.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
+        self.allSubjects = Array(Set(extractedSubjects)).sorted()
+
         self.session = AuthSession(
             systemId: currentSession.systemId,
             regionName: currentSession.regionName,
@@ -189,8 +251,9 @@ final class DiaryStore: ObservableObject {
         }
 
         let (startStr, endStr) = fetchWindowBounds()
+        let (marksStartStr, _) = fetchMarksWindowBounds()
         async let lessonsReq = apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/lessons/\(startStr)/\(endStr)", token: token)
-        async let marksReq = apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(startStr)/\(endStr)", token: token)
+        async let marksReq = apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups/\(groupId)/marks/\(marksStartStr)/\(endStr)", token: token)
         async let hwReq: Data? = schoolId.isEmpty
             ? nil
             : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(startStr)&endDate=\(endStr)", token: token))
@@ -243,6 +306,16 @@ final class DiaryStore: ObservableObject {
         let calendar = Calendar(identifier: .gregorian)
         let today = Date()
         let start = calendar.date(byAdding: .day, value: -14, to: today) ?? today
+        let end = calendar.date(byAdding: .day, value: 7, to: today) ?? today
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return (fmt.string(from: start), fmt.string(from: end))
+    }
+
+    private func fetchMarksWindowBounds() -> (String, String) {
+        let calendar = Calendar(identifier: .gregorian)
+        let today = Date()
+        let start = calendar.date(byAdding: .day, value: -90, to: today) ?? today
         let end = calendar.date(byAdding: .day, value: 7, to: today) ?? today
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd"

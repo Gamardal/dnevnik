@@ -2,7 +2,11 @@ package ru.dnevnikplus.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +61,27 @@ fun HomeworkScreen(
     var filter by remember { mutableStateOf(HwFilter.ALL) }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
+    var uploadingHwIds by remember { mutableStateOf(setOf<String>()) }
+    var uploadedHwNames by remember { mutableStateOf(mapOf<String, String>()) }
+    var uploadTargetHwId by remember { mutableStateOf<String?>(null) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        val hwId = uploadTargetHwId ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploadingHwIds = uploadingHwIds + hwId
+            val result = uploadHomeworkUri(context, uri, session)
+            uploadingHwIds = uploadingHwIds - hwId
+            result.onSuccess { fileName ->
+                uploadedHwNames = uploadedHwNames + (hwId to fileName)
+                Toast.makeText(context, "Отправлено: $fileName", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Ошибка отправки: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val filtered = remember(homework, filter) {
         when (filter) {
@@ -252,6 +277,31 @@ fun HomeworkScreen(
                                 }
                             }
                         }
+                        // Upload / Send file to teacher
+                        val isUploading = item.id in uploadingHwIds
+                        val uploadedName = uploadedHwNames[item.id]
+                        OutlinedButton(
+                            onClick = {
+                                uploadTargetHwId = item.id
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            enabled = !isUploading,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (isUploading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Text(
+                                    text = if (uploadedName != null) "Отправлено: $uploadedName" else "Прикрепить и отправить файл",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -298,5 +348,54 @@ private fun openLocalFile(context: Context, file: File, mimeType: String) {
         context.startActivity(Intent.createChooser(intent, "Открыть файл"))
     }.onFailure {
         Toast.makeText(context, "Файл сохранён: ${file.name}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private suspend fun uploadHomeworkUri(
+    context: Context,
+    uri: Uri,
+    session: AuthSession,
+): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+        var fileName = "homework_file"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                fileName = cursor.getString(idx) ?: fileName
+            }
+        }
+
+        if (session.isDemo) {
+            return@runCatching fileName
+        }
+
+        val token = session.accessToken
+            ?: throw IllegalStateException("Нет токена авторизации")
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Не удалось прочитать файл")
+
+        val boundary = "----DnevnikPlusBoundary${System.currentTimeMillis()}"
+        val conn = (URL("https://api.dnevnik.ru/v2/files").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Access-Token", token)
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }
+
+        conn.outputStream.use { out ->
+            out.write("--$boundary\r\n".toByteArray())
+            out.write("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\n".toByteArray())
+            out.write("Content-Type: application/octet-stream\r\n\r\n".toByteArray())
+            out.write(bytes)
+            out.write("\r\n--$boundary--\r\n".toByteArray())
+        }
+
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code")
+        }
+        fileName
     }
 }

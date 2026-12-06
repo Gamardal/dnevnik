@@ -12,6 +12,7 @@ data class DiarySnapshot(
     val schedule: List<DaySchedule>,
     val grades: List<Grade>,
     val homework: List<HomeworkItem>,
+    val allSubjects: List<String> = emptyList(),
 )
 
 object DemoData {

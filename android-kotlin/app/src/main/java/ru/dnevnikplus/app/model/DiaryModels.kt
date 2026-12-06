@@ -113,9 +113,14 @@ object GradeUtils {
         return grades.sumOf { it.value }.toDouble() / grades.size
     }
 
-    fun groupBySubject(grades: List<Grade>): List<SubjectSummary> {
-        return grades.groupBy { it.subject }
-            .entries
+    fun groupBySubject(grades: List<Grade>, allSubjects: List<String> = emptyList()): List<SubjectSummary> {
+        val grouped = grades.groupBy { it.subject }.toMutableMap()
+        for (subj in allSubjects) {
+            if (!grouped.containsKey(subj)) {
+                grouped[subj] = emptyList()
+            }
+        }
+        return grouped.entries
             .map { (subject, list) ->
                 val sorted = list.sortedByDescending { it.date }
                 SubjectSummary(

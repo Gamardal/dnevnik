@@ -24,11 +24,11 @@ import ru.dnevnikplus.app.ui.theme.weightColor
 import java.util.Locale
 
 @Composable
-fun GradesScreen(grades: List<Grade>) {
+fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val overallWeighted = remember(grades) { GradeUtils.calculateWeightedAverage(grades) }
     val sortedGrades = remember(grades) { grades.sortedByDescending { it.date } }
-    val summaries = remember(grades) { GradeUtils.groupBySubject(grades) }
+    val summaries = remember(grades, allSubjects) { GradeUtils.groupBySubject(grades, allSubjects) }
 
     Column(
         modifier = Modifier

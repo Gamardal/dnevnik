@@ -115,8 +115,12 @@ enum GradeUtils {
         return Double(sum) / Double(grades.count)
     }
 
-    static func groupBySubject(_ grades: [Grade]) -> [SubjectSummary] {
-        Dictionary(grouping: grades, by: \.subject)
+    static func groupBySubject(_ grades: [Grade], allSubjects: [String] = []) -> [SubjectSummary] {
+        var grouped = Dictionary(grouping: grades, by: \.subject)
+        for subj in allSubjects where grouped[subj] == nil {
+            grouped[subj] = []
+        }
+        return grouped
             .map { subject, list in
                 let sorted = list.sorted { $0.date > $1.date }
                 return SubjectSummary(

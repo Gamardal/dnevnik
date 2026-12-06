@@ -28,6 +28,7 @@ import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.model.DaySchedule
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
 import ru.dnevnikplus.app.ui.theme.gradeColor
+import java.time.LocalDate
 
 @Composable
 fun ScheduleScreen(
@@ -38,7 +39,14 @@ fun ScheduleScreen(
     onRefresh: () -> Unit = {},
     onOpenLivePortal: () -> Unit = {},
 ) {
-    var selectedDayIndex by remember { mutableIntStateOf(0) }
+    val todayIso = remember { LocalDate.now().toString() }
+    var selectedDayIndex by remember(schedule) {
+        val idx = schedule.indexOfFirst { it.date == todayIso }
+            .takeIf { it >= 0 }
+            ?: schedule.indexOfFirst { it.date >= todayIso }.takeIf { it >= 0 }
+            ?: (schedule.size - 1).coerceAtLeast(0)
+        mutableIntStateOf(idx)
+    }
     val activeDay = schedule.getOrNull(selectedDayIndex)
 
     Column(

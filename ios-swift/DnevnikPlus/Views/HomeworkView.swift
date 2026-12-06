@@ -1,11 +1,14 @@
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HomeworkView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var filter: HwFilter = .all
     @State private var previewURL: URL?
     @State private var errorMessage: String?
+    @State private var uploadTargetHwId: String?
+    @State private var showFileImporter = false
 
     enum HwFilter: String, CaseIterable, Identifiable {
         case all = "Все"
@@ -81,44 +84,82 @@ struct HomeworkView: View {
 
                                 ForEach(item.attachments) { att in
                                     let isDownloading = store.downloadingIds.contains(att.id)
-                                    let isDownloaded = store.downloadedFiles[att.id] != nil
+                                    let localUrl = store.downloadedFiles[att.id]
+                                    let isDownloaded = localUrl != nil
 
-                                    Button {
-                                        Task {
-                                            do {
-                                                let url = try await store.downloadAttachment(att)
-                                                previewURL = url
-                                            } catch {
-                                                errorMessage = error.localizedDescription
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            Task {
+                                                do {
+                                                    let url = try await store.downloadAttachment(att)
+                                                    previewURL = url
+                                                } catch {
+                                                    errorMessage = error.localizedDescription
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: isDownloaded ? "doc.fill" : "doc")
+                                                    .foregroundStyle(isDownloaded ? .green : .blue)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(att.name)
+                                                        .font(.caption.bold())
+                                                        .foregroundStyle(isDownloaded ? .green : .blue)
+                                                        .lineLimit(1)
+                                                    Text("\(att.sizeLabel) • \(isDownloaded ? "Скачано — открыть" : "Нажмите чтобы скачать")")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer()
+                                                if isDownloading {
+                                                    ProgressView()
+                                                } else {
+                                                    Image(systemName: isDownloaded ? "arrow.up.forward.app" : "icloud.and.arrow.down")
+                                                        .foregroundStyle(isDownloaded ? .green : .blue)
+                                                }
+                                            }
+                                            .padding(10)
+                                            .background((isDownloaded ? Color.green : Color.blue).opacity(0.1))
+                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if let localUrl {
+                                            ShareLink(item: localUrl) {
+                                                Image(systemName: "square.and.arrow.up")
+                                                    .padding(10)
+                                                    .background(Color.green.opacity(0.12))
+                                                    .foregroundStyle(.green)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
                                             }
                                         }
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: isDownloaded ? "doc.fill" : "doc")
-                                                .foregroundStyle(isDownloaded ? .green : .blue)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(att.name)
-                                                    .font(.caption.bold())
-                                                    .foregroundStyle(isDownloaded ? .green : .blue)
-                                                    .lineLimit(1)
-                                                Text("\(att.sizeLabel) • \(isDownloaded ? "Скачано — нажмите чтобы открыть" : "Нажмите чтобы скачать")")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            if isDownloading {
-                                                ProgressView()
-                                            } else {
-                                                Image(systemName: isDownloaded ? "arrow.up.forward.app" : "icloud.and.arrow.down")
-                                                    .foregroundStyle(isDownloaded ? .green : .blue)
-                                            }
-                                        }
-                                        .padding(10)
-                                        .background((isDownloaded ? Color.green : Color.blue).opacity(0.1))
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
                                     }
-                                    .buttonStyle(.plain)
                                 }
+
+                                // Upload / Send file to teacher
+                                let isUploading = store.uploadingHwIds.contains(item.id)
+                                let uploadedName = store.uploadedFiles[item.id]
+                                Button {
+                                    uploadTargetHwId = item.id
+                                    showFileImporter = true
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if isUploading {
+                                            ProgressView()
+                                        } else {
+                                            Image(systemName: uploadedName != nil ? "checkmark.circle.fill" : "paperclip.badge.ellipsis")
+                                        }
+                                        Text(uploadedName != nil ? "Отправлено: \(uploadedName!)" : "Прикрепить и отправить файл")
+                                            .font(.caption.bold())
+                                    }
+                                    .foregroundStyle(uploadedName != nil ? .green : .indigo)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background((uploadedName != nil ? Color.green : Color.indigo).opacity(0.1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isUploading)
                             }
                             .padding(14)
                             .background(Color(.secondarySystemGroupedBackground))
@@ -132,6 +173,27 @@ struct HomeworkView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Задания")
             .quickLookPreview($previewURL)
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: false
+            ) { result in
+                guard let hwId = uploadTargetHwId else { return }
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first {
+                        Task {
+                            do {
+                                try await store.uploadHomeworkFile(homeworkId: hwId, fileURL: url)
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
+                        }
+                    }
+                case .failure(let err):
+                    errorMessage = err.localizedDescription
+                }
+            }
             .alert("Ошибка загрузки", isPresented: .constant(errorMessage != nil)) {
                 Button("ОК") { errorMessage = nil }
             } message: {

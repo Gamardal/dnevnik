@@ -6,6 +6,24 @@ struct ScheduleView: View {
     @State private var selectedIndex = 0
     @State private var showPortalSheet = false
 
+    private var todayIso: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Date())
+    }
+
+    private func selectTodayOrNearest() {
+        guard !store.schedule.isEmpty else { return }
+        let today = todayIso
+        if let exact = store.schedule.firstIndex(where: { $0.date == today }) {
+            selectedIndex = exact
+        } else if let upcoming = store.schedule.firstIndex(where: { $0.date >= today }) {
+            selectedIndex = upcoming
+        } else {
+            selectedIndex = store.schedule.count - 1
+        }
+    }
+
     private var activeDay: DaySchedule? {
         guard store.schedule.indices.contains(selectedIndex) else {
             return store.schedule.first
@@ -207,6 +225,18 @@ struct ScheduleView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Расписание")
+            .toolbar {
+                if !store.schedule.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Сегодня") {
+                            selectTodayOrNearest()
+                        }
+                        .font(.subheadline.bold())
+                    }
+                }
+            }
+            .onAppear { selectTodayOrNearest() }
+            .onChange(of: store.schedule.count) { _ in selectTodayOrNearest() }
             .sheet(isPresented: $showPortalSheet) {
                 LivePortalSheet()
             }
@@ -217,6 +247,13 @@ struct ScheduleView: View {
 private struct LivePortalSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: DiaryStore
+
+    private var activeDay: DaySchedule? {
+        guard store.schedule.indices.contains(selectedIndex) else {
+            return store.schedule.first
+        }
+        return store.schedule[selectedIndex]
+    }
 
     var body: some View {
         NavigationStack {

@@ -13,7 +13,7 @@ struct GradesView: View {
     }
 
     private var summaries: [SubjectSummary] {
-        GradeUtils.groupBySubject(store.grades)
+        GradeUtils.groupBySubject(store.grades, allSubjects: store.allSubjects)
     }
 
     var body: some View {
@@ -135,37 +135,39 @@ private struct SubjectSummaryCard: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing) {
-                    Text(String(format: "%.2f", summary.weightedAverage))
+                    Text(summary.gradesCount > 0 ? String(format: "%.2f", summary.weightedAverage) : "—")
                         .font(.title2.bold())
-                        .foregroundStyle(avgColor)
-                    Text("с учётом веса")
+                        .foregroundStyle(summary.gradesCount > 0 ? avgColor : .secondary)
+                    Text(summary.gradesCount > 0 ? "с учётом веса" : "нет оценок")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(summary.grades) { g in
-                        let c = GradeUtils.gradeColor(g.value)
-                        HStack(alignment: .lastTextBaseline, spacing: 2) {
-                            Text("\(g.value)")
-                                .font(.subheadline.bold())
-                            Text("×\(g.weight)")
-                                .font(.caption2.bold())
+            if !summary.grades.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(summary.grades) { g in
+                            let c = GradeUtils.gradeColor(g.value)
+                            HStack(alignment: .lastTextBaseline, spacing: 2) {
+                                Text("\(g.value)")
+                                    .font(.subheadline.bold())
+                                Text("×\(g.weight)")
+                                    .font(.caption2.bold())
+                            }
+                            .foregroundStyle(c)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(c.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                         }
-                        .foregroundStyle(c)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(c.opacity(0.14))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
                 }
-            }
 
-            Text(needed > 0 ? "До «5» (4.50): нужно ещё \(needed) пятёрок с весом ×1" : "Итоговый балл соответствует оценке «5»")
-                .font(.caption)
-                .foregroundStyle(needed > 0 ? Color.secondary : Color.green)
+                Text(needed > 0 ? "До «5» (4.50): нужно ещё \(needed) пятёрок с весом ×1" : "Итоговый балл соответствует оценке «5»")
+                    .font(.caption)
+                    .foregroundStyle(needed > 0 ? Color.secondary : Color.green)
+            }
         }
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground))
