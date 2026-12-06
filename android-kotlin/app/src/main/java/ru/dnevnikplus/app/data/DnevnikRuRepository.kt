@@ -241,13 +241,11 @@ object DnevnikRuRepository {
             .distinct()
             .sorted()
 
-        val today = LocalDate.now()
-        val start = today.minusDays(120)
-        val end = today.plusDays(14)
+        val (semStart, semEnd) = resolveSemesterBounds(groupId, token)
 
         val marksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$start/$end",
+                "https://api.dnevnik.ru/v2/persons/$personId/edu-groups/$groupId/marks/$semStart/$semEnd",
                 "",
                 token,
             )
@@ -255,7 +253,7 @@ object DnevnikRuRepository {
 
         val lessonsRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/edu-groups/$groupId/lessons/$start/$end",
+                "https://api.dnevnik.ru/v2/edu-groups/$groupId/lessons/$semStart/$semEnd",
                 "",
                 token,
             )
@@ -263,15 +261,38 @@ object DnevnikRuRepository {
 
         val homeworksRaw = runCatching {
             httpGet(
-                "https://api.dnevnik.ru/v2/persons/$personId/school/$schoolId/homeworks?startDate=$start&endDate=$end",
+                "https://api.dnevnik.ru/v2/persons/$personId/school/$schoolId/homeworks?startDate=$semStart&endDate=$semEnd",
                 "",
                 token,
             )
         }.getOrNull()
 
-        val grades = parseMarks(marksRaw)
-        val homework = parseHomeworks(homeworksRaw)
-        val schedule = parseLessons(lessonsRaw, start, grades)
+        val ttRaw = runCatching {
+            httpGet("https://api.dnevnik.ru/v2/schools/$schoolId/timetables", "", token)
+        }.getOrNull()
+
+        val bellMap = parseTimetable(ttRaw)
+        val lessonSubjectById = mutableMapOf<String, String>()
+        val workInfoById = mutableMapOf<String, Pair<String, String>>()
+        val lessonsArr = runCatching { JSONArray(lessonsRaw.orEmpty()) }.getOrNull() ?: JSONArray()
+        for (i in 0 until lessonsArr.length()) {
+            val l = lessonsArr.optJSONObject(i) ?: continue
+            val lid = l.optString("id_str").ifBlank { l.optString("id") }
+            val subj = l.optJSONObject("subject")?.optString("name") ?: "Предмет"
+            if (lid.isNotBlank()) lessonSubjectById[lid] = subj
+            val works = l.optJSONArray("works") ?: JSONArray()
+            for (j in 0 until works.length()) {
+                val w = works.optJSONObject(j) ?: continue
+                val wid = w.optString("id_str").ifBlank { w.optString("id") }
+                val wType = w.optString("type", "DefaultNewLessonWork")
+                val wText = w.optString("text", "")
+                if (wid.isNotBlank()) workInfoById[wid] = wType to wText
+            }
+        }
+
+        val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById)
+        val homework = parseHomeworks(homeworksRaw).sortedByDescending { it.dueDate }
+        val schedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
 
         return LiveLoadResult(
             snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework, allSubjects = allSubjects),
@@ -281,7 +302,53 @@ object DnevnikRuRepository {
         )
     }
 
-    private fun parseMarks(raw: String?): List<Grade> {
+    private fun resolveSemesterBounds(groupId: String, token: String): Pair<String, String> {
+        val todayStr = LocalDate.now().toString()
+        val raw = runCatching {
+            httpGet("https://api.dnevnik.ru/v2/edu-groups/$groupId/reporting-periods", "", token)
+        }.getOrNull()
+        val arr = runCatching { JSONArray(raw.orEmpty()) }.getOrNull()
+        if (arr != null && arr.length() > 0) {
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val s = p.optString("start").take(10)
+                val f = p.optString("finish").take(10)
+                if (s.isNotBlank() && f.isNotBlank() && s <= todayStr && todayStr <= f) {
+                    return s to f
+                }
+            }
+            val first = arr.optJSONObject(0)
+            val s = first?.optString("start")?.take(10).orEmpty()
+            val f = first?.optString("finish")?.take(10).orEmpty()
+            if (s.isNotBlank() && f.isNotBlank()) return s to f
+        }
+        val today = LocalDate.now()
+        return today.minusDays(120).toString() to today.plusDays(14).toString()
+    }
+
+    private fun parseTimetable(raw: String?): Map<Int, Pair<String, String>> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val tables = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyMap()
+        val items = tables.optJSONObject(0)?.optJSONArray("Items") ?: return emptyMap()
+        val map = mutableMapOf<Int, Pair<String, String>>()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val num = item.optInt("LessonNumber", -1)
+            if (num < 0 || map.containsKey(num)) continue
+            val sRaw = item.optString("Start")
+            val fRaw = item.optString("Finish")
+            val start = if (sRaw.length >= 16) sRaw.substring(11, 16) else ""
+            val end = if (fRaw.length >= 16) fRaw.substring(11, 16) else ""
+            if (start.isNotBlank()) map[num] = start to end
+        }
+        return map
+    }
+
+    private fun parseMarks(
+        raw: String?,
+        lessonSubjectById: Map<String, String> = emptyMap(),
+        workInfoById: Map<String, Pair<String, String>> = emptyMap(),
+    ): List<Grade> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val result = mutableListOf<Grade>()
@@ -289,13 +356,31 @@ object DnevnikRuRepository {
             val obj = arr.optJSONObject(i) ?: continue
             val value = obj.optString("textValue").toIntOrNull() ?: obj.optInt("value", 0)
             if (value !in 1..5) continue
-            val subject = obj.optJSONObject("subject")?.optString("name")
+            val lid = obj.optString("lesson_str").ifBlank { obj.optString("lesson") }
+            val wid = obj.optString("work_str").ifBlank { obj.optString("work") }
+            val subject = lessonSubjectById[lid]
+                ?: obj.optJSONObject("subject")?.optString("name")?.takeIf { it.isNotBlank() }
                 ?: obj.optString("subjectName", "Предмет")
             val date = obj.optString("date", "").take(10)
-            val reason = obj.optString("workTypeName").ifBlank {
-                obj.optString("reason", "Оценка за урок")
+            val workInfo = workInfoById[wid]
+            val workTypeName = when (workInfo?.first) {
+                "Homework" -> "Домашнее задание"
+                "ControlWork", "Control" -> "Контрольная работа"
+                "Test" -> "Тест / Проверочная"
+                "CommonWork" -> "Практическая / Зачёт"
+                else -> "Работа на уроке"
             }
-            val weight = obj.optInt("weight", 1).coerceIn(1, 5)
+            val reason = if (!workInfo?.second.isNullOrBlank()) {
+                "$workTypeName: ${workInfo?.second}"
+            } else {
+                workTypeName
+            }
+            val weight = when (workInfo?.first) {
+                "ControlWork", "Control" -> 4
+                "Test" -> 3
+                "CommonWork", "Independent" -> 2
+                else -> 1
+            }
             val weightLabel = when (weight) {
                 5 -> "Итоговая / КР"
                 4 -> "Контрольная"
@@ -305,7 +390,7 @@ object DnevnikRuRepository {
             }
             result.add(
                 Grade(
-                    id = obj.optString("id", "m-$i"),
+                    id = obj.optString("id_str").ifBlank { obj.optString("id", "m-$i") },
                     subject = subject,
                     value = value,
                     date = date,
@@ -386,7 +471,12 @@ object DnevnikRuRepository {
         return result
     }
 
-    private fun parseLessons(raw: String?, monday: LocalDate, grades: List<Grade>): List<DaySchedule> {
+    private fun parseLessons(
+        raw: String?,
+        monday: LocalDate,
+        grades: List<Grade>,
+        bellMap: Map<Int, Pair<String, String>> = emptyMap(),
+    ): List<DaySchedule> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val byDate = mutableMapOf<String, MutableList<Lesson>>()
@@ -397,14 +487,19 @@ object DnevnikRuRepository {
             val subject = obj.optJSONObject("subject")?.optString("name")
                 ?: obj.optString("subjectName", "Урок")
             val list = byDate.getOrPut(date) { mutableListOf() }
+            val rawNum = obj.optInt("number", 0)
+            val bell = bellMap[rawNum]
+            val displayNum = if (rawNum > 0) rawNum else list.size + 1
+            val startTime = bell?.first ?: obj.optString("hours", "").take(5).ifBlank { "Урок $displayNum" }
+            val endTime = bell?.second ?: ""
             list.add(
                 Lesson(
-                    id = obj.optString("id", "l-$i"),
-                    number = obj.optInt("number", list.size + 1),
-                    startTime = obj.optString("hours", "08:30").take(5),
-                    endTime = "09:15",
+                    id = obj.optString("id_str").ifBlank { obj.optString("id", "l-$i") },
+                    number = displayNum,
+                    startTime = startTime,
+                    endTime = endTime,
                     subject = subject,
-                    room = obj.optString("place", "—"),
+                    room = obj.optString("place", "—").ifBlank { "—" },
                     teacher = obj.optString("teacherName", ""),
                     topic = obj.optString("title").takeIf { it.isNotBlank() },
                     grades = grades.filter { it.date == date && it.subject == subject },
@@ -413,10 +508,9 @@ object DnevnikRuRepository {
         }
 
         val ruLocale = Locale("ru")
-        return (0L..5L).mapNotNull { offset ->
-            val d = monday.plusDays(offset)
-            val iso = d.toString()
-            val lessons = byDate[iso]?.sortedBy { it.number } ?: return@mapNotNull null
+        return byDate.keys.sorted().map { iso ->
+            val d = LocalDate.parse(iso)
+            val lessons = byDate[iso]?.sortedBy { it.number }.orEmpty()
             val dayName = d.dayOfWeek.getDisplayName(TextStyle.FULL, ruLocale)
                 .replaceFirstChar { it.uppercase() }
             val shortName = d.dayOfWeek.getDisplayName(TextStyle.SHORT, ruLocale)

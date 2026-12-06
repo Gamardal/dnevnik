@@ -76,17 +76,31 @@ fun ScheduleScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text(
-                    text = if (session.isDemo) "ДЕМО" else "ЕСИА",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (schedule.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            selectedDayIndex = schedule.indexOfFirst { it.date == todayIso }
+                                .takeIf { it >= 0 }
+                                ?: schedule.indexOfFirst { it.date >= todayIso }.takeIf { it >= 0 }
+                                ?: (schedule.size - 1).coerceAtLeast(0)
+                        },
+                    ) {
+                        Text("Сегодня", fontWeight = FontWeight.Bold)
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = if (session.isDemo) "ДЕМО" else "ЕСИА",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 

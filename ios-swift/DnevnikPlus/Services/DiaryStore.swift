@@ -71,6 +71,12 @@ final class DiaryStore: ObservableObject {
         loadDemoOrRegionalData()
     }
 
+    func refreshForBackground() async {
+        guard let activeSession = session, !activeSession.isDemo,
+              let token = extractBearerToken(from: activeSession) else { return }
+        try? await fetchDnevnikApiV2(token: token, currentSession: activeSession)
+    }
+
     func toggleHomeworkCompleted(id: String) {
         homework = homework.map { item in
             guard item.id == id else { return item }
@@ -392,7 +398,48 @@ final class DiaryStore: ObservableObject {
         let dayTitle = "\(dayPrefix)\(targetDay?.dayOfWeek ?? "Дневник+")"
 
         let avg = GradeUtils.calculateWeightedAverage(grades)
-        let defaults = UserDefaults(suiteName: "group.ru.dnevnikplus.app")
+        let avgStr = avg > 0 ? String(format: "%.2f", avg) : "—"
+        let suiteName = "group.ru.dnevnikplus.app"
+
+        // Save full multi-day payload for Lock Screen & Home Screen timeline
+        struct WidgetLessonDTO: Codable {
+            let subject: String
+            let startTime: String
+            let endTime: String
+        }
+        struct WidgetDayDTO: Codable {
+            let date: String
+            let dayTitle: String
+            let lessons: [WidgetLessonDTO]
+        }
+        struct WidgetPayloadDTO: Codable {
+            let weightedAvg: String
+            let days: [WidgetDayDTO]
+        }
+
+        let upcomingDays = schedule
+            .filter { $0.date >= today && !$0.lessons.isEmpty }
+            .prefix(7)
+            .map { day in
+                WidgetDayDTO(
+                    date: day.date,
+                    dayTitle: day.dayOfWeek,
+                    lessons: day.lessons.map {
+                        WidgetLessonDTO(subject: $0.subject, startTime: $0.startTime, endTime: $0.endTime)
+                    }
+                )
+            }
+
+        let payload = WidgetPayloadDTO(weightedAvg: avgStr, days: upcomingDays)
+        if let encoded = try? JSONEncoder().encode(payload) {
+            if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
+                let fileURL = containerURL.appendingPathComponent("widget_snapshot.json")
+                try? encoded.write(to: fileURL, options: .atomic)
+            }
+            UserDefaults(suiteName: suiteName)?.set(encoded, forKey: "widget.payload.json")
+        }
+
+        let defaults = UserDefaults(suiteName: suiteName)
         defaults?.set(dayTitle, forKey: "widget.dayTitle")
         defaults?.set(targetLesson?.subject ?? "Нет уроков", forKey: "widget.nextSubject")
         let timeText = [targetLesson?.startTime, targetLesson?.endTime]
@@ -401,7 +448,7 @@ final class DiaryStore: ObservableObject {
             .joined(separator: " – ")
         defaults?.set(timeText, forKey: "widget.nextTime")
         defaults?.set(targetDay?.lessons.count ?? 0, forKey: "widget.lessonsCount")
-        defaults?.set(avg > 0 ? String(format: "%.2f", avg) : "—", forKey: "widget.weightedAvg")
+        defaults?.set(avgStr, forKey: "widget.weightedAvg")
         WidgetCenter.shared.reloadAllTimelines()
     }
 

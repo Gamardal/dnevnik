@@ -1,5 +1,6 @@
 package ru.dnevnikplus.app
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
@@ -8,10 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
+import ru.dnevnikplus.app.data.SessionStorage
 import ru.dnevnikplus.app.model.Grade
 import ru.dnevnikplus.app.model.GradeUtils
 import ru.dnevnikplus.app.widget.DiaryWidgetProvider
+import ru.dnevnikplus.app.worker.GradeSyncWorker
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -51,8 +55,15 @@ import ru.dnevnikplus.app.ui.screens.*
 import ru.dnevnikplus.app.ui.theme.DnevnikPlusTheme
 
 class MainActivity : ComponentActivity() {
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         enableEdgeToEdge()
         setContent {
             DnevnikPlusTheme {
@@ -72,7 +83,7 @@ private enum class MainTab(val label: String) {
 @Composable
 private fun DnevnikPlusRoot() {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var session by remember { mutableStateOf<AuthSession?>(null) }
+    var session by remember { mutableStateOf(SessionStorage.load(context)) }
     var gosuslugiTarget by remember { mutableStateOf<Pair<RegionConfig, String>?>(null) }
     var activeTab by remember { mutableStateOf(MainTab.SCHEDULE) }
 
@@ -97,11 +108,13 @@ private fun DnevnikPlusRoot() {
                 homework = res.snapshot.homework
                 loadError = res.errorMessage
                 if (!res.studentName.isNullOrBlank()) {
-                    session = activeSession.copy(
+                    val updated = activeSession.copy(
                         studentName = res.studentName,
                         schoolName = res.schoolName ?: activeSession.schoolName,
                         className = res.className ?: activeSession.className,
                     )
+                    session = updated
+                    SessionStorage.save(context, updated)
                 }
                 notifyNewGradesAndroid(context, res.snapshot.grades)
                 syncWidgetAndroid(context, res.snapshot)
@@ -112,6 +125,10 @@ private fun DnevnikPlusRoot() {
 
     LaunchedEffect(session?.systemId, session?.isDemo, session?.cookies, session?.accessToken) {
         val active = session ?: return@LaunchedEffect
+        SessionStorage.save(context, active)
+        if (!active.isDemo) {
+            GradeSyncWorker.schedule(context)
+        }
         refreshSessionData(active)
     }
 
@@ -255,6 +272,7 @@ private fun DnevnikPlusRoot() {
                                 MainTab.PROFILE -> ProfileScreen(
                                     session = activeSession,
                                     onLogout = {
+                                        SessionStorage.clear(context)
                                         session = null
                                         snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())
                                         homework = emptyList()
@@ -272,7 +290,7 @@ private fun DnevnikPlusRoot() {
     }
 }
 
-private fun notifyNewGradesAndroid(context: Context, grades: List<Grade>) {
+internal fun notifyNewGradesAndroid(context: Context, grades: List<Grade>) {
     if (grades.isEmpty()) return
     val prefs = context.getSharedPreferences("dnevnik_grades_prefs", Context.MODE_PRIVATE)
     val known = prefs.getStringSet("known_ids", null)
@@ -301,7 +319,7 @@ private fun notifyNewGradesAndroid(context: Context, grades: List<Grade>) {
     }
 }
 
-private fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
+internal fun syncWidgetAndroid(context: Context, snapshot: DiarySnapshot) {
     val today = LocalDate.now().toString()
     val nowHHMM = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
 
