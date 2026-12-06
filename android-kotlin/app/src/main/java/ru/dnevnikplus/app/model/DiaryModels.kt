@@ -88,8 +88,8 @@ data class Lesson(
     val topic: String? = null,
     val homeworkSummary: String? = null,
     val hasAttachments: Boolean = false,
-    val attachments: List<Attachment> = emptyList(),
     val grades: List<Grade> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 )
 
 data class DaySchedule(
