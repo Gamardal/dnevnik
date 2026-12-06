@@ -98,14 +98,27 @@ struct HomeworkView: View {
                                                 }
                                             }
                                         } label: {
+                                            let extBadge = URL(fileURLWithPath: att.name).pathExtension.uppercased()
+                                            let isImage = ["JPG", "JPEG", "PNG", "WEBP", "HEIC"].contains(extBadge)
                                             HStack(spacing: 10) {
-                                                Image(systemName: isDownloaded ? "doc.fill" : "doc")
+                                                Image(systemName: isDownloaded ? (isImage ? "photo.fill" : "doc.fill") : (isImage ? "photo" : "doc"))
                                                     .foregroundStyle(isDownloaded ? .green : .blue)
                                                 VStack(alignment: .leading, spacing: 2) {
-                                                    Text(att.name)
-                                                        .font(.caption.bold())
-                                                        .foregroundStyle(isDownloaded ? .green : .blue)
-                                                        .lineLimit(1)
+                                                    HStack(spacing: 6) {
+                                                        if !extBadge.isEmpty {
+                                                            Text(extBadge)
+                                                                .font(.system(size: 10, weight: .heavy))
+                                                                .padding(.horizontal, 5)
+                                                                .padding(.vertical, 2)
+                                                                .background((isDownloaded ? Color.green : Color.blue).opacity(0.18))
+                                                                .foregroundStyle(isDownloaded ? .green : .blue)
+                                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                        }
+                                                        Text(att.name)
+                                                            .font(.caption.bold())
+                                                            .foregroundStyle(isDownloaded ? .green : .blue)
+                                                            .lineLimit(1)
+                                                    }
                                                     Text("\(att.sizeLabel) • \(isDownloaded ? "Скачано — открыть" : "Нажмите чтобы скачать")")
                                                         .font(.caption2)
                                                         .foregroundStyle(.secondary)

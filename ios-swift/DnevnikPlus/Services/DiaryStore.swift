@@ -452,14 +452,33 @@ final class DiaryStore: ObservableObject {
         var fileById: [String: Attachment] = [:]
         for (j, f) in filesArr.enumerated() {
             let fid = (f["id_str"] as? String) ?? (f["id"] as? NSNumber)?.stringValue ?? "f-\(j)"
-            let sizeKb = max(1, ((f["size"] as? Int) ?? 1024) / 1024)
+            let sizeBytes = (f["size"] as? Int) ?? 1024
+            let sizeLabel = sizeBytes >= 1_048_576
+                ? String(format: "%.1f МБ", Double(sizeBytes) / 1_048_576.0)
+                : "\(max(1, sizeBytes / 1024)) КБ"
             let url = (f["downloadUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? (f["url"] as? String) ?? ""
+
+            let urlExt = URL(string: url)?.pathExtension.lowercased() ?? ""
+            let typeExt = (f["type"] as? String ?? "").lowercased()
+            let ext = !urlExt.isEmpty ? urlExt : typeExt
+
+            let rawName = (f["name"] as? String) ?? "Файл"
+            let finalName: String
+            if !ext.isEmpty && !rawName.lowercased().hasSuffix(".\(ext)") {
+                finalName = "\(rawName).\(ext)"
+            } else {
+                finalName = rawName
+            }
+
+            let mime = (f["mimeType"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? mimeTypeForExtension(ext)
+
             fileById[fid] = Attachment(
                 id: fid,
-                name: (f["name"] as? String) ?? "Файл",
-                sizeLabel: "\(sizeKb) КБ",
-                mimeType: (f["mimeType"] as? String) ?? "application/octet-stream",
+                name: finalName,
+                sizeLabel: sizeLabel,
+                mimeType: mime,
                 url: url
             )
         }
@@ -544,6 +563,23 @@ final class DiaryStore: ObservableObject {
                 shortDay: shortFmt.string(from: d).capitalized,
                 lessons: lessons
             )
+        }
+    }
+
+    private func mimeTypeForExtension(_ ext: String) -> String {
+        switch ext.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "pdf": return "application/pdf"
+        case "txt": return "text/plain"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls", "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "ppt", "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "zip": return "application/zip"
+        default: return "application/octet-stream"
         }
     }
 

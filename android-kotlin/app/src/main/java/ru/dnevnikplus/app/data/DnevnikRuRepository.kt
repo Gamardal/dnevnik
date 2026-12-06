@@ -334,13 +334,39 @@ object DnevnikRuRepository {
             val attachments = mutableListOf<Attachment>()
             for (j in 0 until filesArr.length()) {
                 val f = filesArr.optJSONObject(j) ?: continue
+                val dlUrl = f.optString("downloadUrl").ifBlank { f.optString("url") }
+                val urlExt = dlUrl.substringAfterLast('.', "").substringBefore('?').lowercase()
+                val typeExt = f.optString("type").lowercase()
+                val ext = urlExt.ifBlank { typeExt }
+                val rawName = f.optString("name", "Файл")
+                val finalName = if (ext.isNotBlank() && !rawName.lowercase().endsWith(".$ext")) {
+                    "$rawName.$ext"
+                } else {
+                    rawName
+                }
+                val sizeBytes = f.optLong("size", 1024L)
+                val sizeLabel = if (sizeBytes >= 1_048_576L) {
+                    String.format(Locale.US, "%.1f МБ", sizeBytes / 1_048_576.0)
+                } else {
+                    "${(sizeBytes / 1024L).coerceAtLeast(1)} КБ"
+                }
+                val mime = f.optString("mimeType").ifBlank {
+                    when (ext) {
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "png" -> "image/png"
+                        "pdf" -> "application/pdf"
+                        "txt" -> "text/plain"
+                        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        else -> "application/octet-stream"
+                    }
+                }
                 attachments.add(
                     Attachment(
-                        id = f.optString("id", "att-$i-$j"),
-                        name = f.optString("name", "Файл"),
-                        sizeLabel = "${(f.optLong("size", 1024L) / 1024L).coerceAtLeast(1)} КБ",
-                        mimeType = f.optString("mimeType", "application/octet-stream"),
-                        url = f.optString("downloadUrl").ifBlank { f.optString("url") },
+                        id = f.optString("id_str").ifBlank { f.optString("id", "att-$i-$j") },
+                        name = finalName,
+                        sizeLabel = sizeLabel,
+                        mimeType = mime,
+                        url = dlUrl,
                     ),
                 )
             }
