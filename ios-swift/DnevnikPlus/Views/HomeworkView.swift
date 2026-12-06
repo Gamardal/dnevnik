@@ -70,11 +70,16 @@ struct HomeworkView: View {
 
                 if filteredItems.isEmpty {
                     Spacer()
-                    ContentUnavailableView(
-                        "Нет заданий",
-                        systemImage: "tray",
-                        description: Text("По выбранному фильтру заданий не найдено")
-                    )
+                    VStack(spacing: 8) {
+                        Image(systemName: "tray")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Нет заданий")
+                            .font(.headline)
+                        Text("По выбранному фильтру заданий не найдено")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                 } else {
                     ScrollView {

@@ -845,7 +845,7 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func mimeTypeForExtension(_ ext: String) -> String {
+    nonisolated private func mimeTypeForExtension(_ ext: String) -> String {
         switch ext.lowercased() {
         case "jpg", "jpeg": return "image/jpeg"
         case "png": return "image/png"
