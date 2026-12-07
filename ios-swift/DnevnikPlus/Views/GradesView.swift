@@ -225,11 +225,19 @@ private struct SubjectSummaryCard: View {
     }
 }
 
+private struct GradeOverride {
+    var value: Int
+    var weight: Int
+    var excluded: Bool = false
+}
+
 private struct SubjectDetailCalculatorView: View {
     let summary: SubjectSummary
     @State private var targetAvg: Double = 4.50
     @State private var calcWeight: Int = 1
     @State private var simulatedGrades: [(value: Int, weight: Int)] = []
+    @State private var overrides: [String: GradeOverride] = [:]
+    @State private var editingGrade: Grade?
 
     private let targets: [(label: String, value: Double)] = [
         ("До 3 (2.50)", 2.50),
@@ -238,6 +246,26 @@ private struct SubjectDetailCalculatorView: View {
         ("4.60", 4.60),
         ("4.75", 4.75),
     ]
+
+    private var effectiveExistingGrades: [Grade] {
+        summary.grades.compactMap { g in
+            if let ov = overrides[g.id] {
+                if ov.excluded { return nil }
+                return Grade(
+                    id: g.id,
+                    subject: g.subject,
+                    value: ov.value,
+                    date: g.date,
+                    reason: g.reason,
+                    weight: ov.weight,
+                    weightLabel: "×\(ov.weight)",
+                    teacher: g.teacher,
+                    comment: g.comment
+                )
+            }
+            return g
+        }
+    }
 
     private var combinedGrades: [Grade] {
         let extra = simulatedGrades.enumerated().map { idx, sim in
@@ -253,7 +281,7 @@ private struct SubjectDetailCalculatorView: View {
                 comment: nil
             )
         }
-        return summary.grades + extra
+        return effectiveExistingGrades + extra
     }
 
     private var simulatedAverage: Double {
@@ -360,9 +388,10 @@ private struct SubjectDetailCalculatorView: View {
                         Text("Симулятор (Что если...)")
                             .font(.headline)
                         Spacer()
-                        if !simulatedGrades.isEmpty {
+                        if !simulatedGrades.isEmpty || !overrides.isEmpty {
                             Button("Сбросить") {
                                 simulatedGrades.removeAll()
+                                overrides.removeAll()
                             }
                             .font(.caption.bold())
                             .foregroundStyle(.red)
@@ -415,10 +444,61 @@ private struct SubjectDetailCalculatorView: View {
 
                 if !summary.grades.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Все оценки (\(summary.grades.count))")
-                            .font(.headline)
+                        HStack {
+                            Text("Все оценки (\(summary.grades.count))")
+                                .font(.headline)
+                            Spacer()
+                            Text("Нажмите, чтобы изменить")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(summary.grades) { g in
-                            GradeFeedCard(grade: g)
+                            let ov = overrides[g.id]
+                            let displayVal = ov?.value ?? g.value
+                            let displayWeight = ov?.weight ?? g.weight
+                            let isExcluded = ov?.excluded ?? false
+                            let isEdited = ov != nil
+                            let c = GradeUtils.gradeColor(displayVal)
+
+                            Button {
+                                editingGrade = g
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text("\(displayVal)")
+                                        .font(.title3.bold())
+                                        .strikethrough(isExcluded)
+                                        .foregroundStyle(isExcluded ? .secondary : c)
+                                        .frame(width: 42, height: 42)
+                                        .background((isExcluded ? Color.secondary : c).opacity(0.14))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(g.reason)
+                                            .font(.subheadline.bold())
+                                            .strikethrough(isExcluded)
+                                            .foregroundStyle(isExcluded ? .secondary : .primary)
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text("\(g.date) • ×\(displayWeight)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            if isEdited {
+                                                Text(isExcluded ? "Исключена" : "Изм. (было \(g.value)×\(g.weight))")
+                                                    .font(.caption2.bold())
+                                                    .foregroundStyle(.orange)
+                                            }
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(12)
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -428,5 +508,73 @@ private struct SubjectDetailCalculatorView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(summary.subject)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editingGrade) { g in
+            GradeOverrideSheet(
+                grade: g,
+                initial: overrides[g.id] ?? GradeOverride(value: g.value, weight: g.weight, excluded: false),
+                onSave: { updated in
+                    if updated.value == g.value && updated.weight == g.weight && !updated.excluded {
+                        overrides.removeValue(forKey: g.id)
+                    } else {
+                        overrides[g.id] = updated
+                    }
+                    editingGrade = nil
+                },
+                onReset: {
+                    overrides.removeValue(forKey: g.id)
+                    editingGrade = nil
+                }
+            )
+            .presentationDetents([.medium])
+        }
+    }
+}
+
+private struct GradeOverrideSheet: View {
+    let grade: Grade
+    @State var draft: GradeOverride
+    let onSave: (GradeOverride) -> Void
+    let onReset: () -> Void
+
+    init(grade: Grade, initial: GradeOverride, onSave: @escaping (GradeOverride) -> Void, onReset: @escaping () -> Void) {
+        self.grade = grade
+        self._draft = State(initialValue: initial)
+        self.onSave = onSave
+        self.onReset = onReset
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Оценка (\(grade.date))") {
+                    Picker("Значение", selection: $draft.value) {
+                        ForEach([5, 4, 3, 2], id: \.self) { v in
+                            Text("\(v)").tag(v)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Важность", selection: $draft.weight) {
+                        ForEach([1, 2, 3, 4, 5], id: \.self) { w in
+                            Text("×\(w)").tag(w)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Toggle("Исключить из расчёта", isOn: $draft.excluded)
+                }
+                Section {
+                    Button("Применить для расчёта") {
+                        onSave(draft)
+                    }
+                    .font(.headline)
+                    Button("Сбросить к исходной (\(grade.value)×\(grade.weight))", role: .destructive) {
+                        onReset()
+                    }
+                }
+            }
+            .navigationTitle("Изменить оценку")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }

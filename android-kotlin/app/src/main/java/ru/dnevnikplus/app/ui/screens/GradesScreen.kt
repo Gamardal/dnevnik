@@ -353,6 +353,12 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
     }
 }
 
+private data class GradeOverride(
+    val value: Int,
+    val weight: Int,
+    val excluded: Boolean = false,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubjectDetailCalculatorScreen(
@@ -369,9 +375,22 @@ private fun SubjectDetailCalculatorScreen(
     var targetAvg by remember { mutableDoubleStateOf(4.50) }
     var calcWeight by remember { mutableIntStateOf(1) }
     var simulated by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
+    var overrides by remember { mutableStateOf<Map<String, GradeOverride>>(emptyMap()) }
+    var editingGrade by remember { mutableStateOf<Grade?>(null) }
 
-    val combinedGrades = remember(summary.grades, simulated) {
-        summary.grades + simulated.mapIndexed { idx, (v, w) ->
+    val effectiveExisting = remember(summary.grades, overrides) {
+        summary.grades.mapNotNull { g ->
+            val ov = overrides[g.id]
+            when {
+                ov == null -> g
+                ov.excluded -> null
+                else -> g.copy(value = ov.value, weight = ov.weight, weightLabel = "×${ov.weight}")
+            }
+        }
+    }
+
+    val combinedGrades = remember(effectiveExisting, simulated) {
+        effectiveExisting + simulated.mapIndexed { idx, (v, w) ->
             Grade(
                 id = "sim-$idx",
                 subject = summary.subject,
@@ -505,8 +524,11 @@ private fun SubjectDetailCalculatorScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Симулятор (Что если...)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    if (simulated.isNotEmpty()) {
-                        TextButton(onClick = { simulated = emptyList() }) { Text("Сбросить") }
+                    if (simulated.isNotEmpty() || overrides.isNotEmpty()) {
+                        TextButton(onClick = {
+                            simulated = emptyList()
+                            overrides = emptyMap()
+                        }) { Text("Сбросить") }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -538,11 +560,25 @@ private fun SubjectDetailCalculatorScreen(
         }
 
         if (summary.grades.isNotEmpty()) {
-            Text("Все оценки (${summary.grades.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Все оценки (${summary.grades.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Нажмите, чтобы изменить", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             summary.grades.forEach { g ->
-                val c = gradeColor(g.value)
+                val ov = overrides[g.id]
+                val displayVal = ov?.value ?: g.value
+                val displayWeight = ov?.weight ?: g.weight
+                val isExcluded = ov?.excluded == true
+                val c = gradeColor(displayVal)
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { editingGrade = g },
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -552,14 +588,92 @@ private fun SubjectDetailCalculatorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("${g.value}", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = c)
+                        Text(
+                            text = "$displayVal",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isExcluded) MaterialTheme.colorScheme.onSurfaceVariant else c,
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(g.reason, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${g.date} • Важность ×${g.weight}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = buildString {
+                                    append("${g.date} • Важность ×$displayWeight")
+                                    if (ov != null) {
+                                        append(if (isExcluded) " • Исключена" else " • Изм. (было ${g.value}×${g.weight})")
+                                    }
+                                },
+                                fontSize = 11.sp,
+                                color = if (ov != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    editingGrade?.let { g ->
+        val currentOv = overrides[g.id] ?: GradeOverride(g.value, g.weight, false)
+        var draftVal by remember(g.id) { mutableIntStateOf(currentOv.value) }
+        var draftWeight by remember(g.id) { mutableIntStateOf(currentOv.weight) }
+        var draftExcluded by remember(g.id) { mutableStateOf(currentOv.excluded) }
+
+        AlertDialog(
+            onDismissRequest = { editingGrade = null },
+            title = { Text("Изменить оценку (${g.date})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Значение:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5, 4, 3, 2).forEach { v ->
+                            FilterChip(
+                                selected = draftVal == v,
+                                onClick = { draftVal = v },
+                                label = { Text("$v") },
+                            )
+                        }
+                    }
+                    Text("Важность:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf(1, 2, 3, 4, 5)) { w ->
+                            FilterChip(
+                                selected = draftWeight == w,
+                                onClick = { draftWeight = w },
+                                label = { Text("×$w") },
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Исключить из расчёта", fontSize = 13.sp)
+                        Switch(checked = draftExcluded, onCheckedChange = { draftExcluded = it })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        overrides = if (draftVal == g.value && draftWeight == g.weight && !draftExcluded) {
+                            overrides - g.id
+                        } else {
+                            overrides + (g.id to GradeOverride(draftVal, draftWeight, draftExcluded))
+                        }
+                        editingGrade = null
+                    },
+                ) { Text("Применить") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        overrides = overrides - g.id
+                        editingGrade = null
+                    },
+                ) { Text("Сбросить") }
+            },
+        )
     }
 }
