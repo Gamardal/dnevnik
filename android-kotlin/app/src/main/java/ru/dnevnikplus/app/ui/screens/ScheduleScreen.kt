@@ -135,11 +135,19 @@ fun ScheduleScreen(
                 val isSelected = index == selectedDayIndex
                 val hasGrades = day.lessons.any { it.grades.isNotEmpty() }
                 val dayNum = day.date.takeLast(2)
+                val shortMonth = remember(day.date) {
+                    runCatching {
+                        val d = LocalDate.parse(day.date)
+                        d.month.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale("ru"))
+                            .trimEnd('.')
+                            .lowercase()
+                    }.getOrDefault("")
+                }
 
                 Surface(
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(68.dp)
+                        .width(58.dp)
+                        .height(74.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .clickable { selectedDayIndex = index },
                     shape = RoundedCornerShape(16.dp),
@@ -155,16 +163,24 @@ fun ScheduleScreen(
                     ) {
                         Text(
                             text = day.shortDay,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isSelected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
                             text = dayNum,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
                         )
+                        if (shortMonth.isNotEmpty()) {
+                            Text(
+                                text = shortMonth,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSelected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Box(
                             modifier = Modifier
@@ -196,8 +212,15 @@ fun ScheduleScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom,
                     ) {
+                        val dayTitleFormatted = remember(activeDay.date, activeDay.dayOfWeek) {
+                            runCatching {
+                                val d = LocalDate.parse(activeDay.date)
+                                val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale("ru"))
+                                "${activeDay.dayOfWeek}, ${d.format(fmt)}"
+                            }.getOrDefault(activeDay.dayOfWeek)
+                        }
                         Text(
-                            text = activeDay.dayOfWeek,
+                            text = dayTitleFormatted,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground,
