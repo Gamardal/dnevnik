@@ -25,6 +25,7 @@ class GradeSyncWorker(
 
         val result = DnevnikRuRepository.fetchLive(session)
         if (result.snapshot.grades.isNotEmpty() || result.snapshot.schedule.isNotEmpty()) {
+            ru.dnevnikplus.app.data.DiaryCache.save(applicationContext, result.snapshot)
             notifyNewGradesAndroid(applicationContext, result.snapshot.grades)
             syncWidgetAndroid(applicationContext, result.snapshot)
         }

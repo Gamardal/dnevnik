@@ -455,12 +455,8 @@ object DnevnikRuRepository {
             } else {
                 workTypeName
             }
-            val weight = when (workInfo?.first) {
-                "ControlWork", "Control" -> 4
-                "Test" -> 3
-                "CommonWork", "Independent" -> 2
-                else -> 1
-            }
+            val apiWeight = obj.optInt("weight", 0)
+            val weight = if (apiWeight > 0) apiWeight else 1
             val weightLabel = when (weight) {
                 5 -> "Итоговая / КР"
                 4 -> "Контрольная"

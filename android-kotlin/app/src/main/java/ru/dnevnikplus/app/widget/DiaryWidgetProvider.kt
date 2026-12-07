@@ -18,6 +18,21 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class DiaryWidgetProvider : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            intent.action == Intent.ACTION_BOOT_COMPLETED
+        ) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                android.content.ComponentName(context, DiaryWidgetProvider::class.java),
+            )
+            if (ids.isNotEmpty()) {
+                onUpdate(context, manager, ids)
+            }
+        }
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,

@@ -132,8 +132,14 @@ private fun DnevnikPlusRoot() {
                 homework = demo.homework
             } else {
                 val res = DnevnikRuRepository.fetchLive(activeSession)
-                snapshot = res.snapshot
-                homework = res.snapshot.homework
+                val hasFreshData = res.snapshot.schedule.isNotEmpty() || res.snapshot.grades.isNotEmpty()
+                if (hasFreshData) {
+                    snapshot = res.snapshot
+                    homework = res.snapshot.homework
+                    ru.dnevnikplus.app.data.DiaryCache.save(context, res.snapshot)
+                    notifyNewGradesAndroid(context, res.snapshot.grades)
+                    syncWidgetAndroid(context, res.snapshot)
+                }
                 loadError = res.errorMessage
                 if (!res.studentName.isNullOrBlank()) {
                     val updated = activeSession.copy(
@@ -144,8 +150,6 @@ private fun DnevnikPlusRoot() {
                     session = updated
                     SessionStorage.save(context, updated)
                 }
-                notifyNewGradesAndroid(context, res.snapshot.grades)
-                syncWidgetAndroid(context, res.snapshot)
             }
             isLoadingData = false
         }
@@ -155,6 +159,13 @@ private fun DnevnikPlusRoot() {
         val active = session ?: return@LaunchedEffect
         SessionStorage.save(context, active)
         if (!active.isDemo) {
+            ru.dnevnikplus.app.data.DiaryCache.load(context)?.let { cached ->
+                if (snapshot.schedule.isEmpty() && cached.schedule.isNotEmpty()) {
+                    snapshot = cached
+                    homework = cached.homework
+                    syncWidgetAndroid(context, cached)
+                }
+            }
             GradeSyncWorker.schedule(context)
         }
         refreshSessionData(active)

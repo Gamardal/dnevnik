@@ -29,9 +29,42 @@ final class DiaryStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: sessionKey),
            let saved = try? JSONDecoder().decode(AuthSession.self, from: data) {
             self.session = saved
+            loadCachedSnapshot()
             loadDemoOrRegionalData()
         }
         Task { await checkForUpdates() }
+    }
+
+    private struct CachedSnapshot: Codable {
+        let schedule: [DaySchedule]
+        let grades: [Grade]
+        let homework: [HomeworkItem]
+        let allSubjects: [String]
+    }
+
+    private var cacheFileURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("diary_cache_v1.json")
+    }
+
+    private func saveCachedSnapshot() {
+        guard !schedule.isEmpty || !grades.isEmpty else { return }
+        let snap = CachedSnapshot(schedule: schedule, grades: grades, homework: homework, allSubjects: allSubjects)
+        if let data = try? JSONEncoder().encode(snap) {
+            try? data.write(to: cacheFileURL, options: .atomic)
+        }
+    }
+
+    private func loadCachedSnapshot() {
+        guard let data = try? Data(contentsOf: cacheFileURL),
+              let snap = try? JSONDecoder().decode(CachedSnapshot.self, from: data) else { return }
+        if !snap.schedule.isEmpty || !snap.grades.isEmpty {
+            self.schedule = snap.schedule
+            self.grades = snap.grades
+            self.homework = snap.homework
+            self.allSubjects = snap.allSubjects
+            syncWidgetData()
+        }
     }
 
     func checkForUpdates() async {
@@ -455,6 +488,7 @@ final class DiaryStore: ObservableObject {
         self.grades = parsedGrades
         self.homework = parsedHomework
         self.schedule = parsedSchedule
+        saveCachedSnapshot()
         notifyAboutNewGrades(parsedGrades)
         syncWidgetData()
     }
@@ -590,16 +624,24 @@ final class DiaryStore: ObservableObject {
     }
 
     private func saveWidgetPayloadToKeychain(_ data: Data) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "ru.dnevnikplus.widget",
-            kSecAttrAccount as String: "snapshot",
-        ]
-        SecItemDelete(query as CFDictionary)
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(addQuery as CFDictionary, nil)
+        for group in ["TROLLTROLL.*", nil] as [String?] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "ru.dnevnikplus.widget",
+                kSecAttrAccount as String: "snapshot",
+            ]
+            if let group {
+                query[kSecAttrAccessGroup as String] = group
+            }
+            SecItemDelete(query as CFDictionary)
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let status = SecItemAdd(addQuery as CFDictionary, nil)
+            if status == errSecSuccess {
+                break
+            }
+        }
     }
 
     private func resolveSemesterBounds(groupId: String, token: String) async -> (String, String) {
@@ -677,7 +719,8 @@ final class DiaryStore: ObservableObject {
                 info.text.isEmpty ? translateWorkType(info.type) : "\(translateWorkType(info.type)): \(info.text)"
             } ?? "Работа на уроке"
 
-            let weight = weightForWorkType(workInfo?.type)
+            let apiWeight = obj["weight"] as? Int ?? 0
+            let weight = apiWeight > 0 ? apiWeight : 1
             let weightLabel: String = switch weight {
             case 5: "Итоговая / КР"
             case 4: "Контрольная"

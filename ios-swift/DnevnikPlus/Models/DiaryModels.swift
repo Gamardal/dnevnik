@@ -39,7 +39,7 @@ struct AuthSession: Codable {
     let isDemo: Bool
 }
 
-struct Grade: Identifiable {
+struct Grade: Identifiable, Codable {
     let id: String
     let subject: String
     let value: Int
@@ -60,7 +60,7 @@ struct SubjectSummary: Identifiable {
     let grades: [Grade]
 }
 
-struct Attachment: Identifiable {
+struct Attachment: Identifiable, Codable {
     let id: String
     let name: String
     let sizeLabel: String
@@ -68,7 +68,7 @@ struct Attachment: Identifiable {
     let url: String
 }
 
-struct HomeworkItem: Identifiable {
+struct HomeworkItem: Identifiable, Codable {
     let id: String
     let subject: String
     let dateAssigned: String
@@ -81,7 +81,7 @@ struct HomeworkItem: Identifiable {
     var topic: String? = nil
 }
 
-struct Lesson: Identifiable {
+struct Lesson: Identifiable, Codable {
     let id: String
     let number: Int
     let startTime: String
@@ -96,7 +96,7 @@ struct Lesson: Identifiable {
     let grades: [Grade]
 }
 
-struct DaySchedule: Identifiable {
+struct DaySchedule: Identifiable, Codable {
     var id: String { date }
     let date: String
     let dayOfWeek: String
