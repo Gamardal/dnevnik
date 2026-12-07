@@ -394,26 +394,20 @@ final class DiaryStore: ObservableObject {
             }
         }
 
-        let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById)
-        let rawHomework = parseHomeworks(hwData, lessonTopicById: lessonTopicById)
-        let baseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        let cutoff = fmt.string(from: Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date())
-        let recentLessonIds = baseSchedule.filter { $0.date >= cutoff }.flatMap { $0.lessons.map(\.id) }
-        let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId } + recentLessonIds))
-        let cookies = currentSession.cookies ?? ""
         let lessonFilesMap: [String: [Attachment]]
-        let roomByLessonId: [String: String]
+        let webMeta: (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)])
         if !cookies.isEmpty && !schoolId.isEmpty {
             async let filesTask = lessonIds.isEmpty ? [:] : fetchLessonAttachments(schoolId: schoolId, lessonIds: lessonIds, cookies: cookies)
-            async let roomsTask = fetchLessonRooms(personId: personId, schoolId: schoolId, cookies: cookies)
+            async let metaTask = fetchWebDiaryMetadata(personId: personId, schoolId: schoolId, groupId: groupId, cookies: cookies)
             lessonFilesMap = await filesTask
-            roomByLessonId = await roomsTask
+            webMeta = await metaTask
         } else {
             lessonFilesMap = [:]
-            roomByLessonId = [:]
+            webMeta = ([:], [:], [:])
         }
+        let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById, schoolWorkTypes: webMeta.workTypes)
+        let roomByLessonId = webMeta.rooms
+        let attachByLessonId = webMeta.attach
 
         let existingHwLessonIds = Set(rawHomework.compactMap { $0.lessonId })
         var extraHomeworkFromLessons: [HomeworkItem] = []
@@ -431,7 +425,8 @@ final class DiaryStore: ObservableObject {
                             isCompleted: false,
                             attachments: files,
                             lessonId: l.id,
-                            topic: l.topic
+                            topic: l.topic,
+                            attachStatus: attachByLessonId[l.id] ?? "unknown"
                         )
                     )
                 }
@@ -439,11 +434,10 @@ final class DiaryStore: ObservableObject {
         }
 
         let parsedHomework = (rawHomework.map { item -> HomeworkItem in
-            guard let lid = item.lessonId, let extra = lessonFilesMap[lid], !extra.isEmpty else {
-                return item
-            }
+            let extra = item.lessonId.flatMap { lessonFilesMap[$0] } ?? []
+            let status = item.lessonId.flatMap { attachByLessonId[$0] } ?? item.attachStatus
             let existingUrls = Set(item.attachments.map(\.url))
-            let merged = item.attachments + extra.filter { !existingUrls.contains($0.url) }
+            let merged = extra.isEmpty ? item.attachments : (item.attachments + extra.filter { !existingUrls.contains($0.url) })
             return HomeworkItem(
                 id: item.id,
                 subject: item.subject,
@@ -454,7 +448,8 @@ final class DiaryStore: ObservableObject {
                 isCompleted: item.isCompleted,
                 attachments: merged,
                 lessonId: item.lessonId,
-                topic: item.topic
+                topic: item.topic,
+                attachStatus: status
             )
         } + extraHomeworkFromLessons).sorted { $0.dueDate > $1.dueDate }
 
@@ -713,7 +708,8 @@ final class DiaryStore: ObservableObject {
     private func parseMarks(
         _ arr: [[String: Any]],
         lessonSubjectById: [String: String],
-        workInfoById: [String: (type: String, text: String, workTypeId: String)]
+        workInfoById: [String: (type: String, text: String, workTypeId: String)],
+        schoolWorkTypes: [String: (String, Int)] = [:]
     ) -> [Grade] {
         return arr.enumerated().compactMap { idx, obj in
             let textVal = obj["textValue"] as? String
@@ -730,7 +726,8 @@ final class DiaryStore: ObservableObject {
             let (typeName, inferredWeight) = resolveWorkTypeAndWeight(
                 wType: workInfo?.type,
                 wText: workInfo?.text ?? "",
-                wTypeId: workInfo?.workTypeId ?? ""
+                wTypeId: workInfo?.workTypeId ?? "",
+                schoolWorkTypes: schoolWorkTypes
             )
             let reason = (workInfo?.text.isEmpty == false) ? "\(typeName): \(workInfo!.text)" : typeName
 
@@ -759,7 +756,13 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func resolveWorkTypeAndWeight(wType: String?, wText: String, wTypeId: String) -> (String, Int) {
+    private func resolveWorkTypeAndWeight(
+        wType: String?,
+        wText: String,
+        wTypeId: String,
+        schoolWorkTypes: [String: (String, Int)] = [:]
+    ) -> (String, Int) {
+        if let hit = schoolWorkTypes[wTypeId] { return hit }
         switch wTypeId {
         case "1244171727227549145": return ("Контрольная", 4)
         case "1244171731522516479": return ("Языковая тема", 4)
@@ -890,8 +893,8 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func fetchLessonRooms(personId: String, schoolId: String, cookies: String) async -> [String: String] {
-        guard let feedUrl = URL(string: "https://dnevnik.ru/userfeed") else { return [:] }
+    private func fetchWebDiaryMetadata(personId: String, schoolId: String, groupId: String, cookies: String) async -> (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)]) {
+        guard let feedUrl = URL(string: "https://dnevnik.ru/userfeed") else { return ([:], [:], [:]) }
         var feedReq = URLRequest(url: feedUrl)
         feedReq.timeoutInterval = 8
         feedReq.setValue(cookies, forHTTPHeaderField: "Cookie")
@@ -899,37 +902,65 @@ final class DiaryStore: ObservableObject {
         guard let (_, resp) = try? await URLSession.shared.data(for: feedReq),
               let finalUrl = resp.url?.absoluteString,
               let range = finalUrl.range(of: "/r/[^/]+", options: .regularExpression) else {
-            return [:]
+            return ([:], [:], [:])
         }
         let regionPrefix = String(finalUrl[range])
         let nowSec = Int(Date().timeIntervalSince1970)
         let startSec = nowSec - 14 * 86400
         let endSec = nowSec + 21 * 86400
-        guard let diaryUrl = URL(string: "https://dnevnik.ru\(regionPrefix)/api/v2/marks/diary?personId=\(personId)&schoolId=\(schoolId)&startDate=\(startSec)&finishDate=\(endSec)") else {
-            return [:]
-        }
-        var req = URLRequest(url: diaryUrl)
-        req.timeoutInterval = 10
-        req.setValue(cookies, forHTTPHeaderField: "Cookie")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let days = root["days"] as? [[String: Any]] else {
-            return [:]
-        }
-        var map: [String: String] = [:]
-        for d in days {
-            let lessons = d["lessons"] as? [[String: Any]] ?? []
-            for l in lessons {
-                if let lid = l["id"] as? String,
-                   let place = (l["place"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !lid.isEmpty, !place.isEmpty {
-                    map[lid] = place
+
+        var rooms: [String: String] = [:]
+        var attach: [String: String] = [:]
+        if let diaryUrl = URL(string: "https://dnevnik.ru\(regionPrefix)/api/v2/marks/diary?personId=\(personId)&schoolId=\(schoolId)&startDate=\(startSec)&finishDate=\(endSec)") {
+            var req = URLRequest(url: diaryUrl)
+            req.timeoutInterval = 10
+            req.setValue(cookies, forHTTPHeaderField: "Cookie")
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let days = root["days"] as? [[String: Any]] {
+                for d in days {
+                    for l in (d["lessons"] as? [[String: Any]] ?? []) {
+                        guard let lid = l["id"] as? String, !lid.isEmpty else { continue }
+                        if let place = (l["place"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+                            rooms[lid] = place
+                        }
+                        if let hw = l["homework"] as? [String: Any] {
+                            let reqAttach = hw["workIsAttachRequired"] as? Bool ?? false
+                            attach[lid] = reqAttach ? "required" : "none"
+                        }
+                    }
                 }
             }
         }
-        return map
+
+        var workTypes: [String: (String, Int)] = [:]
+        if let marksUrl = URL(string: "https://dnevnik.ru\(regionPrefix)/api/v2/marks/school/\(schoolId)/person/\(personId)?groupId=\(groupId)&timestamp=\(nowSec * 1000)") {
+            var req = URLRequest(url: marksUrl)
+            req.timeoutInterval = 10
+            req.setValue(cookies, forHTTPHeaderField: "Cookie")
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for wt in (root["workTypes"] as? [[String: Any]] ?? []) {
+                    let id = (wt["id_str"] as? String) ?? (wt["id"] as? NSNumber)?.stringValue ?? ""
+                    let name = (wt["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let weight = max(1, wt["weight"] as? Int ?? 1)
+                    if !id.isEmpty, !name.isEmpty { workTypes[id] = (name, weight) }
+                }
+                for subj in (root["subjects"] as? [[String: Any]] ?? []) {
+                    for w in (subj["works"] as? [[String: Any]] ?? []) {
+                        let wtId = (w["workTypeId"] as? String) ?? (w["workType"] as? String) ?? (w["workTypeId"] as? NSNumber)?.stringValue ?? ""
+                        let wtName = (w["workTypeName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let wWeight = w["weight"] as? Int ?? 0
+                        if !wtId.isEmpty, !wtName.isEmpty, wWeight > 0 { workTypes[wtId] = (wtName, wWeight) }
+                    }
+                }
+            }
+        }
+        return (rooms, attach, workTypes)
     }
 
     private func resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String) async -> String {

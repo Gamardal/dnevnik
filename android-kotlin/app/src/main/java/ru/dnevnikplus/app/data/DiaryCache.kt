@@ -138,6 +138,7 @@ object DiaryCache {
         put("isCompleted", h.isCompleted)
         put("lessonId", h.lessonId ?: "")
         put("topic", h.topic ?: "")
+        put("attachStatus", h.attachStatus)
         put("attachments", JSONArray().apply { h.attachments.forEach { put(attToJson(it)) } })
     }
 
@@ -157,6 +158,7 @@ object DiaryCache {
             attachments = atts,
             lessonId = o.optString("lessonId").takeIf { it.isNotBlank() },
             topic = o.optString("topic").takeIf { it.isNotBlank() },
+            attachStatus = o.optString("attachStatus", "unknown").ifBlank { "unknown" },
         )
     }
 

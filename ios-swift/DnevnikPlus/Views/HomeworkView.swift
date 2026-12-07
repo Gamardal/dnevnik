@@ -244,27 +244,38 @@ struct HomeworkView: View {
 
             let isUploading = store.uploadingHwIds.contains(item.id)
             let uploadedName = store.uploadedFiles[item.id]
-            Button {
-                uploadTargetHwId = item.id
-                showFileImporter = true
-            } label: {
-                HStack(spacing: 8) {
-                    if isUploading {
-                        ProgressView()
-                    } else {
-                        Image(systemName: uploadedName != nil ? "checkmark.circle.fill" : "paperclip.badge.ellipsis")
-                    }
-                    Text(uploadedName != nil ? "Отправлено: \(uploadedName!)" : "Прикрепить и отправить файл")
-                        .font(.caption.bold())
-                }
-                .foregroundStyle(uploadedName != nil ? .green : .indigo)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background((uploadedName != nil ? Color.green : Color.indigo).opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+            if item.attachStatus == "required" {
+                Label("Можно / нужно прикрепить файл", systemImage: "paperclip.circle.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.indigo)
+            } else if item.attachStatus == "none" {
+                Label("Прикрепление файла не требуется", systemImage: "minus.circle")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .disabled(isUploading)
+            if item.attachStatus != "none" || uploadedName != nil {
+                Button {
+                    uploadTargetHwId = item.id
+                    showFileImporter = true
+                } label: {
+                    HStack(spacing: 8) {
+                        if isUploading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: uploadedName != nil ? "checkmark.circle.fill" : "paperclip.badge.ellipsis")
+                        }
+                        Text(uploadedName != nil ? "Отправлено: \(uploadedName!)" : "Прикрепить и отправить файл")
+                            .font(.caption.bold())
+                    }
+                    .foregroundStyle(uploadedName != nil ? .green : .indigo)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background((uploadedName != nil ? Color.green : Color.indigo).opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .disabled(isUploading)
+            }
         }
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground))

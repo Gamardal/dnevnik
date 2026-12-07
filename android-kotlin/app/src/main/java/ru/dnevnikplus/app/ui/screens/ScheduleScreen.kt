@@ -31,8 +31,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.model.DaySchedule
+import ru.dnevnikplus.app.model.Lesson
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
 import ru.dnevnikplus.app.ui.theme.gradeColor
 import java.io.File
@@ -51,6 +54,7 @@ fun ScheduleScreen(
     val scope = rememberCoroutineScope()
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
+    var selectedLesson by remember { mutableStateOf<Lesson?>(null) }
     val todayIso = remember { LocalDate.now().toString() }
     var selectedDayIndex by remember(schedule) {
         val idx = schedule.indexOfFirst { it.date == todayIso }
@@ -208,7 +212,10 @@ fun ScheduleScreen(
 
                 items(activeDay.lessons, key = { it.id }) { lesson ->
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { selectedLesson = lesson },
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -475,5 +482,99 @@ fun ScheduleScreen(
                 }
             }
         }
+    }
+
+    selectedLesson?.let { lesson ->
+        AlertDialog(
+            onDismissRequest = { selectedLesson = null },
+            title = {
+                Column {
+                    Text(lesson.subject, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    Text(
+                        text = "${lesson.number} урок • ${lesson.startTime} – ${lesson.endTime} • каб. ${lesson.room}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (lesson.teacher.isNotBlank()) {
+                        Text("Преподаватель: ${lesson.teacher}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!lesson.topic.isNullOrBlank()) {
+                        Text("Тема: ${lesson.topic}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Домашнее задание", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = lesson.homeworkSummary?.takeIf { it.isNotBlank() } ?: "Нет домашнего задания",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    if (lesson.attachments.isNotEmpty()) {
+                        Text("Файлы (${lesson.attachments.size})", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        lesson.attachments.forEach { att ->
+                            val isDownloading = att.id in downloadingIds
+                            val downloadedFile = downloadedPaths[att.id]
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDownloading) {
+                                        scope.launch {
+                                            if (downloadedFile != null) {
+                                                openLocalFile(context, downloadedFile, att.mimeType)
+                                            } else {
+                                                downloadingIds = downloadingIds + att.id
+                                                val res = downloadAttachmentFile(context, att, session)
+                                                downloadingIds = downloadingIds - att.id
+                                                res.onSuccess { file ->
+                                                    downloadedPaths = downloadedPaths + (att.id to file)
+                                                    openLocalFile(context, file, att.mimeType)
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, "Ошибка: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(att.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(att.sizeLabel, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (isDownloading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedLesson = null }) { Text("Закрыть") }
+            },
+        )
     }
 }

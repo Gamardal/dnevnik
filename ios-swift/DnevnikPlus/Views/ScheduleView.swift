@@ -7,6 +7,7 @@ struct ScheduleView: View {
     @State private var selectedIndex = 0
     @State private var showPortalSheet = false
     @State private var previewURL: URL?
+    @State private var selectedLesson: Lesson?
 
     private var todayIso: String {
         let fmt = DateFormatter()
@@ -249,6 +250,10 @@ struct ScheduleView: View {
                                 .padding(14)
                                 .background(Color(.secondarySystemGroupedBackground))
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    selectedLesson = lesson
+                                }
                             }
                         }
                         .padding(.horizontal)
@@ -290,8 +295,120 @@ struct ScheduleView: View {
             .onAppear { selectTodayOrNearest() }
             .onChange(of: store.schedule.count) { _ in selectTodayOrNearest() }
             .quickLookPreview($previewURL)
+            .sheet(item: $selectedLesson) { lesson in
+                LessonDetailSheet(lesson: lesson, previewURL: $previewURL)
+            }
             .sheet(isPresented: $showPortalSheet) {
                 LivePortalSheet()
+            }
+        }
+    }
+}
+
+private struct LessonDetailSheet: View {
+    let lesson: Lesson
+    @Binding var previewURL: URL?
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: DiaryStore
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(lesson.subject)
+                            .font(.title2.bold())
+                        Text("\(lesson.number) урок • \(lesson.startTime) – \(lesson.endTime) • каб. \(lesson.room)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if !lesson.teacher.isEmpty {
+                            Text("Преподаватель: \(lesson.teacher)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let topic = lesson.topic, !topic.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Тема урока")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            Text(topic)
+                                .font(.subheadline)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Домашнее задание")
+                            .font(.caption.bold())
+                            .foregroundStyle(.blue)
+                        Text((lesson.homeworkSummary?.isEmpty == false ? lesson.homeworkSummary : nil) ?? "Нет домашнего задания")
+                            .font(.subheadline)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.blue.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    if !lesson.attachments.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Прикреплённые файлы (\(lesson.attachments.count))")
+                                .font(.headline)
+                            ForEach(lesson.attachments) { att in
+                                let isDownloading = store.downloadingIds.contains(att.id)
+                                let isDownloaded = store.downloadedFiles[att.id] != nil
+                                Button {
+                                    Task {
+                                        if let url = try? await store.downloadAttachment(att) {
+                                            dismiss()
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                                previewURL = url
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "doc.fill")
+                                            .foregroundStyle(isDownloaded ? .green : .blue)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(att.name)
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(2)
+                                            Text(att.sizeLabel)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if isDownloading {
+                                            ProgressView()
+                                        } else {
+                                            Image(systemName: isDownloaded ? "eye.fill" : "arrow.down.circle.fill")
+                                                .foregroundStyle(isDownloaded ? .green : .blue)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(Color(.secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Урок")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
             }
         }
     }

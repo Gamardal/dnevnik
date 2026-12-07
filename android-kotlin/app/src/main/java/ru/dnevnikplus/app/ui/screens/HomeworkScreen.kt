@@ -313,26 +313,42 @@ fun HomeworkScreen(
                         // Upload / Send file to teacher
                         val isUploading = item.id in uploadingHwIds
                         val uploadedName = uploadedHwNames[item.id]
-                        OutlinedButton(
-                            onClick = {
-                                uploadTargetHwId = item.id
-                                filePickerLauncher.launch(arrayOf("*/*"))
-                            },
-                            enabled = !isUploading,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            if (isUploading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Text(
-                                    text = if (uploadedName != null) "Отправлено: $uploadedName" else "Прикрепить и отправить файл",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
+                        if (item.attachStatus == "required") {
+                            Text(
+                                text = "Можно / нужно прикрепить файл",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else if (item.attachStatus == "none") {
+                            Text(
+                                text = "Прикрепление файла не требуется",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (item.attachStatus != "none" || uploadedName != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    uploadTargetHwId = item.id
+                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                enabled = !isUploading,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                if (isUploading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (uploadedName != null) "Отправлено: $uploadedName" else "Прикрепить и отправить файл",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
                         }
                     }

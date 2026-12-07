@@ -301,7 +301,17 @@ object DnevnikRuRepository {
             }
         }
 
-        val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById)
+        val webDiary = if (cookies.isNotBlank() && schoolId.isNotBlank()) {
+            fetchWebDiaryMetadata(
+                personId = personId.toString(),
+                schoolId = schoolId,
+                groupId = groupId,
+                cookies = cookies,
+            )
+        } else {
+            WebDiaryMetadata()
+        }
+        val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById, webDiary.workTypesById)
         val rawHomework = parseHomeworks(homeworksRaw, lessonTopicById).sortedByDescending { it.dueDate }
         val baseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
         val todayMinus14 = LocalDate.now().minusDays(14).toString()
@@ -319,15 +329,8 @@ object DnevnikRuRepository {
         } else {
             emptyMap()
         }
-        val roomByLessonId = if (cookies.isNotBlank() && schoolId.isNotBlank()) {
-            fetchLessonRooms(
-                personId = personId.toString(),
-                schoolId = schoolId,
-                cookies = cookies,
-            )
-        } else {
-            emptyMap()
-        }
+        val roomByLessonId = webDiary.roomByLessonId
+        val attachByLessonId = webDiary.attachStatusByLessonId
         val existingHwLessonIds = rawHomework.mapNotNull { it.lessonId }.toSet()
         val extraHomeworkFromLessons = baseSchedule.flatMap { day ->
             day.lessons.mapNotNull { l ->
@@ -345,18 +348,20 @@ object DnevnikRuRepository {
                         attachments = files,
                         lessonId = l.id,
                         topic = l.topic,
+                        attachStatus = attachByLessonId[l.id] ?: "unknown",
                     )
                 }
             }
         }
         val homework = (rawHomework.map { item ->
             val extra = item.lessonId?.let { lessonFilesMap[it] }.orEmpty()
+            val status = item.lessonId?.let { attachByLessonId[it] } ?: item.attachStatus
             if (extra.isEmpty()) {
-                item
+                item.copy(attachStatus = status)
             } else {
                 val existingUrls = item.attachments.map { it.url }.toSet()
                 val merged = item.attachments + extra.filter { it.url !in existingUrls }
-                item.copy(attachments = merged)
+                item.copy(attachments = merged, attachStatus = status)
             }
         } + extraHomeworkFromLessons).sortedByDescending { it.dueDate }
         val hwByLessonId = homework.filter { !it.lessonId.isNullOrBlank() }.associateBy { it.lessonId!! }
@@ -433,6 +438,7 @@ object DnevnikRuRepository {
         raw: String?,
         lessonSubjectById: Map<String, String> = emptyMap(),
         workInfoById: Map<String, Triple<String, String, String>> = emptyMap(),
+        schoolWorkTypes: Map<String, Pair<String, Int>> = emptyMap(),
     ): List<Grade> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
@@ -452,7 +458,7 @@ object DnevnikRuRepository {
             val wText = workInfo?.second.orEmpty()
             val wTypeId = workInfo?.third.orEmpty()
 
-            val (resolvedTypeName, inferredWeight) = resolveWorkTypeAndWeight(wType, wText, wTypeId)
+            val (resolvedTypeName, inferredWeight) = resolveWorkTypeAndWeight(wType, wText, wTypeId, schoolWorkTypes)
             val reason = if (wText.isNotBlank()) "$resolvedTypeName: $wText" else resolvedTypeName
             val apiWeight = obj.optInt("weight", 0)
             val weight = if (apiWeight > 0) apiWeight else inferredWeight
@@ -480,7 +486,13 @@ object DnevnikRuRepository {
         return result
     }
 
-    private fun resolveWorkTypeAndWeight(wType: String?, wText: String, wTypeId: String): Pair<String, Int> {
+    private fun resolveWorkTypeAndWeight(
+        wType: String?,
+        wText: String,
+        wTypeId: String,
+        schoolWorkTypes: Map<String, Pair<String, Int>> = emptyMap(),
+    ): Pair<String, Int> {
+        schoolWorkTypes[wTypeId]?.let { return it }
         when (wTypeId) {
             "1244171727227549145" -> return "Контрольная" to 4
             "1244171731522516479" -> return "Языковая тема" to 4
@@ -617,11 +629,18 @@ object DnevnikRuRepository {
         return result
     }
 
-    private fun fetchLessonRooms(
+    private data class WebDiaryMetadata(
+        val roomByLessonId: Map<String, String> = emptyMap(),
+        val attachStatusByLessonId: Map<String, String> = emptyMap(),
+        val workTypesById: Map<String, Pair<String, Int>> = emptyMap(),
+    )
+
+    private fun fetchWebDiaryMetadata(
         personId: String,
         schoolId: String,
+        groupId: String,
         cookies: String,
-    ): Map<String, String> {
+    ): WebDiaryMetadata {
         return runCatching {
             val conn = (URL("https://dnevnik.ru/userfeed").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -633,33 +652,72 @@ object DnevnikRuRepository {
             }
             val loc = conn.getHeaderField("Location").orEmpty()
             conn.disconnect()
-            val regionMatch = Regex("/r/([^/]+)").find(loc)?.groupValues?.getOrNull(1) ?: return@runCatching emptyMap()
+            val regionMatch = Regex("/r/([^/]+)").find(loc)?.groupValues?.getOrNull(1)
+                ?: return@runCatching WebDiaryMetadata()
 
             val nowSec = System.currentTimeMillis() / 1000L
             val startSec = nowSec - 14L * 86400L
             val endSec = nowSec + 21L * 86400L
-            val raw = httpGet(
-                "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
-                cookies,
-                null,
-            )
-            val root = JSONObject(raw)
-            val days = root.optJSONArray("days") ?: return@runCatching emptyMap()
-            val map = mutableMapOf<String, String>()
-            for (i in 0 until days.length()) {
-                val d = days.optJSONObject(i) ?: continue
-                val lessons = d.optJSONArray("lessons") ?: continue
-                for (j in 0 until lessons.length()) {
-                    val l = lessons.optJSONObject(j) ?: continue
-                    val lid = l.optString("id")
-                    val place = l.optString("place").trim()
-                    if (lid.isNotBlank() && place.isNotBlank()) {
-                        map[lid] = place
+            val roomMap = mutableMapOf<String, String>()
+            val attachMap = mutableMapOf<String, String>()
+            runCatching {
+                val raw = httpGet(
+                    "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
+                    cookies,
+                    null,
+                )
+                val root = JSONObject(raw)
+                val days = root.optJSONArray("days") ?: JSONArray()
+                for (i in 0 until days.length()) {
+                    val d = days.optJSONObject(i) ?: continue
+                    val lessons = d.optJSONArray("lessons") ?: continue
+                    for (j in 0 until lessons.length()) {
+                        val l = lessons.optJSONObject(j) ?: continue
+                        val lid = l.optString("id")
+                        if (lid.isBlank()) continue
+                        val place = l.optString("place").trim()
+                        if (place.isNotBlank()) roomMap[lid] = place
+                        val hw = l.optJSONObject("homework")
+                        if (hw != null) {
+                            attachMap[lid] = if (hw.optBoolean("workIsAttachRequired", false)) "required" else "none"
+                        }
                     }
                 }
             }
-            map
-        }.getOrDefault(emptyMap())
+
+            val workTypesMap = mutableMapOf<String, Pair<String, Int>>()
+            runCatching {
+                val marksUrl = "https://dnevnik.ru/r/$regionMatch/api/v2/marks/school/$schoolId/person/$personId?groupId=$groupId&timestamp=${System.currentTimeMillis()}"
+                val mRaw = httpGet(marksUrl, cookies, null)
+                val mRoot = JSONObject(mRaw)
+                val wtArr = mRoot.optJSONArray("workTypes") ?: JSONArray()
+                for (i in 0 until wtArr.length()) {
+                    val wt = wtArr.optJSONObject(i) ?: continue
+                    val id = wt.optString("id_str").ifBlank { wt.optString("id") }
+                    val name = wt.optString("name").trim()
+                    val weight = wt.optInt("weight", 1).coerceAtLeast(1)
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        workTypesMap[id] = name to weight
+                    }
+                }
+                val subjArr = mRoot.optJSONArray("subjects") ?: JSONArray()
+                for (i in 0 until subjArr.length()) {
+                    val s = subjArr.optJSONObject(i) ?: continue
+                    val works = s.optJSONArray("works") ?: continue
+                    for (j in 0 until works.length()) {
+                        val w = works.optJSONObject(j) ?: continue
+                        val wtId = w.optString("workTypeId").ifBlank { w.optString("workType") }
+                        val wtName = w.optString("workTypeName").trim()
+                        val wWeight = w.optInt("weight", 0)
+                        if (wtId.isNotBlank() && wtName.isNotBlank() && wWeight > 0) {
+                            workTypesMap[wtId] = wtName to wWeight
+                        }
+                    }
+                }
+            }
+
+            WebDiaryMetadata(roomMap, attachMap, workTypesMap)
+        }.getOrDefault(WebDiaryMetadata())
     }
 
     private fun resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String): String {

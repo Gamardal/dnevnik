@@ -79,6 +79,7 @@ struct HomeworkItem: Identifiable, Codable {
     let attachments: [Attachment]
     var lessonId: String? = nil
     var topic: String? = nil
+    var attachStatus: String = "unknown"
 }
 
 struct Lesson: Identifiable, Codable {

@@ -75,6 +75,7 @@ data class HomeworkItem(
     val attachments: List<Attachment> = emptyList(),
     val lessonId: String? = null,
     val topic: String? = null,
+    val attachStatus: String = "unknown", // "required", "none", "unknown"
 )
 
 data class Lesson(
