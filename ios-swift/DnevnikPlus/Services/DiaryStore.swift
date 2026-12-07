@@ -394,6 +394,18 @@ final class DiaryStore: ObservableObject {
             }
         }
 
+        let rawHomework = parseHomeworks(hwData, lessonTopicById: lessonTopicById)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let cutoff = fmt.string(from: Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date())
+        let recentLessonIds: [String] = lessonsArr.compactMap { obj in
+            let date = String((obj["date"] as? String ?? "").prefix(10))
+            guard !date.isEmpty, date >= cutoff else { return nil }
+            return (obj["id_str"] as? String) ?? (obj["id"] as? NSNumber)?.stringValue
+        }
+        let lessonIds = Array(Set(rawHomework.compactMap { $0.lessonId } + recentLessonIds))
+        let cookies = currentSession.cookies ?? ""
+
         let lessonFilesMap: [String: [Attachment]]
         let webMeta: (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)])
         if !cookies.isEmpty && !schoolId.isEmpty {
@@ -406,6 +418,7 @@ final class DiaryStore: ObservableObject {
             webMeta = ([:], [:], [:])
         }
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById, schoolWorkTypes: webMeta.workTypes)
+        let baseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
         let roomByLessonId = webMeta.rooms
         let attachByLessonId = webMeta.attach
 
