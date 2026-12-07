@@ -313,7 +313,21 @@ object DnevnikRuRepository {
         }
         val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById, webDiary.workTypesById)
         val rawHomework = parseHomeworks(homeworksRaw, lessonTopicById).sortedByDescending { it.dueDate }
-        val baseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
+        val rawBaseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
+        val todayDate = LocalDate.now()
+        val diaryFilterStart = todayDate.minusDays(13).toString()
+        val diaryFilterEnd = todayDate.plusDays(20).toString()
+        val baseSchedule = if (webDiary.personalLessonIds.isNotEmpty()) {
+            rawBaseSchedule.map { day ->
+                if (day.date in diaryFilterStart..diaryFilterEnd) {
+                    day.copy(lessons = day.lessons.filter { it.id in webDiary.personalLessonIds })
+                } else {
+                    day
+                }
+            }
+        } else {
+            rawBaseSchedule
+        }
         val todayMinus14 = LocalDate.now().minusDays(14).toString()
         val recentLessonIds = baseSchedule
             .filter { it.date >= todayMinus14 }
@@ -633,6 +647,7 @@ object DnevnikRuRepository {
         val roomByLessonId: Map<String, String> = emptyMap(),
         val attachStatusByLessonId: Map<String, String> = emptyMap(),
         val workTypesById: Map<String, Pair<String, Int>> = emptyMap(),
+        val personalLessonIds: Set<String> = emptySet(),
     )
 
     private fun fetchWebDiaryMetadata(
@@ -660,6 +675,7 @@ object DnevnikRuRepository {
             val endSec = nowSec + 21L * 86400L
             val roomMap = mutableMapOf<String, String>()
             val attachMap = mutableMapOf<String, String>()
+            val personalIds = mutableSetOf<String>()
             runCatching {
                 val raw = httpGet(
                     "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
@@ -675,6 +691,7 @@ object DnevnikRuRepository {
                         val l = lessons.optJSONObject(j) ?: continue
                         val lid = l.optString("id")
                         if (lid.isBlank()) continue
+                        personalIds.add(lid)
                         val place = l.optString("place").trim()
                         if (place.isNotBlank()) roomMap[lid] = place
                         val hw = l.optJSONObject("homework")
@@ -716,7 +733,7 @@ object DnevnikRuRepository {
                 }
             }
 
-            WebDiaryMetadata(roomMap, attachMap, workTypesMap)
+            WebDiaryMetadata(roomMap, attachMap, workTypesMap, personalIds)
         }.getOrDefault(WebDiaryMetadata())
     }
 
