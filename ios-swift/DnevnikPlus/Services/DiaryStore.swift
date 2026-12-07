@@ -375,7 +375,7 @@ final class DiaryStore: ObservableObject {
 
         var lessonSubjectById: [String: String] = [:]
         var lessonTopicById: [String: String] = [:]
-        var workInfoById: [String: (type: String, text: String)] = [:]
+        var workInfoById: [String: (type: String, text: String, workTypeId: String)] = [:]
         for l in lessonsArr {
             let lid = (l["id_str"] as? String) ?? (l["id"] as? NSNumber)?.stringValue ?? ""
             let subj = (l["subject"] as? [String: Any])?["name"] as? String ?? "Предмет"
@@ -388,8 +388,9 @@ final class DiaryStore: ObservableObject {
             for w in works {
                 let wid = (w["id_str"] as? String) ?? (w["id"] as? NSNumber)?.stringValue ?? ""
                 let wType = w["type"] as? String ?? "DefaultNewLessonWork"
-                let wText = w["text"] as? String ?? ""
-                if !wid.isEmpty { workInfoById[wid] = (wType, wText) }
+                let wText = (w["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let wTypeId = (w["workType"] as? NSNumber)?.stringValue ?? (w["workType"] as? String ?? "")
+                if !wid.isEmpty { workInfoById[wid] = (wType, wText, wTypeId) }
             }
         }
 
@@ -457,16 +458,27 @@ final class DiaryStore: ObservableObject {
             )
         } + extraHomeworkFromLessons).sorted { $0.dueDate > $1.dueDate }
 
+        let hwByLessonId = Dictionary(uniqueKeysWithValues: parsedHomework.compactMap { hw in
+            hw.lessonId.map { ($0, hw) }
+        })
         let parsedSchedule = baseSchedule.map { day in
             DaySchedule(
                 date: day.date,
                 dayOfWeek: day.dayOfWeek,
                 shortDay: day.shortDay,
                 lessons: day.lessons.map { l in
-                    let extra = lessonFilesMap[l.id] ?? []
+                    let hwMatch = hwByLessonId[l.id]
+                    let extra = (lessonFilesMap[l.id] ?? []) + (hwMatch?.attachments ?? [])
                     let resolvedRoom = roomByLessonId[l.id].flatMap { $0.isEmpty ? nil : $0 } ?? l.room
+                    let resolvedHw = (l.homeworkSummary?.isEmpty == false ? l.homeworkSummary : nil)
+                        ?? (hwMatch?.text.isEmpty == false ? hwMatch?.text : nil)
                     let existingUrls = Set(l.attachments.map(\.url))
-                    let merged = l.attachments + extra.filter { !existingUrls.contains($0.url) }
+                    var seenUrls = existingUrls
+                    var merged = l.attachments
+                    for att in extra where !seenUrls.contains(att.url) {
+                        seenUrls.insert(att.url)
+                        merged.append(att)
+                    }
                     return Lesson(
                         id: l.id,
                         number: l.number,
@@ -476,7 +488,7 @@ final class DiaryStore: ObservableObject {
                         room: resolvedRoom,
                         teacher: l.teacher,
                         topic: l.topic,
-                        homeworkSummary: l.homeworkSummary,
+                        homeworkSummary: resolvedHw,
                         hasAttachments: l.hasAttachments || !merged.isEmpty,
                         attachments: merged,
                         grades: l.grades
@@ -701,7 +713,7 @@ final class DiaryStore: ObservableObject {
     private func parseMarks(
         _ arr: [[String: Any]],
         lessonSubjectById: [String: String],
-        workInfoById: [String: (type: String, text: String)]
+        workInfoById: [String: (type: String, text: String, workTypeId: String)]
     ) -> [Grade] {
         return arr.enumerated().compactMap { idx, obj in
             let textVal = obj["textValue"] as? String
@@ -715,18 +727,21 @@ final class DiaryStore: ObservableObject {
                 ?? "Предмет"
 
             let workInfo = workInfoById[wid]
-            let reason = workInfo.map { info in
-                info.text.isEmpty ? translateWorkType(info.type) : "\(translateWorkType(info.type)): \(info.text)"
-            } ?? "Работа на уроке"
+            let (typeName, inferredWeight) = resolveWorkTypeAndWeight(
+                wType: workInfo?.type,
+                wText: workInfo?.text ?? "",
+                wTypeId: workInfo?.workTypeId ?? ""
+            )
+            let reason = (workInfo?.text.isEmpty == false) ? "\(typeName): \(workInfo!.text)" : typeName
 
             let apiWeight = obj["weight"] as? Int ?? 0
-            let weight = apiWeight > 0 ? apiWeight : 1
+            let weight = apiWeight > 0 ? apiWeight : inferredWeight
             let weightLabel: String = switch weight {
             case 5: "Итоговая / КР"
-            case 4: "Контрольная"
-            case 3: "Важная работа"
-            case 2: "Повышенная"
-            default: "Обычная"
+            case 4: "Контрольная / Тема"
+            case 3: "Практическая"
+            case 2: "Опрос / Самост."
+            default: "Работа на уроке"
             }
 
             let date = String((obj["date"] as? String ?? "").prefix(10))
@@ -741,6 +756,34 @@ final class DiaryStore: ObservableObject {
                 teacher: nil,
                 comment: (obj["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
+        }
+    }
+
+    private func resolveWorkTypeAndWeight(wType: String?, wText: String, wTypeId: String) -> (String, Int) {
+        switch wTypeId {
+        case "1244171727227549145": return ("Контрольная", 4)
+        case "1244171731522516479": return ("Языковая тема", 4)
+        case "1244171727227549151": return ("Практическая работа", 3)
+        case "1244171727227549168": return ("Опрос", 2)
+        case "1244171727227549150": return ("Работа на уроке", 1)
+        case "1244171727227549149": return ("Ответ на уроке", 1)
+        case "1244171731522516502", "1244171731522516504": return ("Работа на уроке", 1)
+        default: break
+        }
+        let lower = wText.lowercased()
+        if lower.contains("контрольн") || lower.contains("к/р") || lower.range(of: #"\bкр\b"#, options: .regularExpression) != nil || wType == "ControlWork" || wType == "Control" {
+            return ("Контрольная работа", 4)
+        }
+        if lower.contains("практич") || lower.contains("п/р") || lower.range(of: #"\bпр\b"#, options: .regularExpression) != nil || wType == "PracticalWork" {
+            return ("Практическая работа", 3)
+        }
+        if lower.contains("опрос") || lower.contains("тест") || lower.contains("самост") || lower.contains("провероч") || wType == "Test" {
+            return ("Опрос / Проверочная", 2)
+        }
+        switch wType {
+        case "Homework": return ("Домашнее задание", 1)
+        case "CommonWork": return ("Практическая / Зачёт", 1)
+        default: return ("Ответ на уроке", 1)
         }
     }
 

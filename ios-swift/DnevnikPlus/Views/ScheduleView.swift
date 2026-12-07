@@ -185,13 +185,15 @@ struct ScheduleView: View {
                                             .foregroundStyle(.secondary)
                                     }
 
-                                    if let hw = lesson.homeworkSummary {
-                                        HStack(spacing: 6) {
+                                    if let hw = lesson.homeworkSummary, !hw.isEmpty {
+                                        HStack(alignment: .top, spacing: 6) {
                                             Image(systemName: "book")
                                                 .font(.caption)
+                                                .padding(.top, 2)
                                             Text("ДЗ: \(hw)")
                                                 .font(.caption.bold())
-                                                .lineLimit(1)
+                                                .lineLimit(3)
+                                                .fixedSize(horizontal: false, vertical: true)
                                             Spacer()
                                             if lesson.hasAttachments {
                                                 Image(systemName: "paperclip")
@@ -200,7 +202,7 @@ struct ScheduleView: View {
                                         }
                                         .foregroundStyle(.blue)
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
+                                        .padding(.vertical, 8)
                                         .background(Color.blue.opacity(0.1))
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
                                     }

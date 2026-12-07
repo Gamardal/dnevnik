@@ -44,17 +44,24 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private enum class HwFilter(val label: String) {
-    ALL("Все"),
     ACTIVE("Актуальные"),
     FILES("С файлами"),
     DONE("Выполнено"),
+    ALL("Все"),
 }
 
 private fun formatHwDateHeader(iso: String): String {
     return runCatching {
         val date = java.time.LocalDate.parse(iso)
+        val today = java.time.LocalDate.now()
+        val tomorrow = today.plusDays(1)
         val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM, EE", java.util.Locale("ru"))
-        date.format(fmt).replaceFirstChar { it.uppercase() }
+        val label = date.format(fmt).replaceFirstChar { it.uppercase() }
+        when (date) {
+            today -> "Сегодня • $label"
+            tomorrow -> "Завтра • $label"
+            else -> label
+        }
     }.getOrDefault(iso.ifBlank { "Без срока" })
 }
 
@@ -66,7 +73,7 @@ fun HomeworkScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var filter by remember { mutableStateOf(HwFilter.ALL) }
+    var filter by remember { mutableStateOf(HwFilter.ACTIVE) }
     val todayStr = remember { java.time.LocalDate.now().toString() }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }

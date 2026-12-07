@@ -4,17 +4,17 @@ import UniformTypeIdentifiers
 
 struct HomeworkView: View {
     @EnvironmentObject private var store: DiaryStore
-    @State private var filter: HwFilter = .all
+    @State private var filter: HwFilter = .active
     @State private var previewURL: URL?
     @State private var errorMessage: String?
     @State private var uploadTargetHwId: String?
     @State private var showFileImporter = false
 
     enum HwFilter: String, CaseIterable, Identifiable {
-        case all = "Все"
         case active = "Актуальные"
         case files = "С файлами"
         case done = "Выполнено"
+        case all = "Все"
 
         var id: String { rawValue }
     }
@@ -48,13 +48,18 @@ struct HomeworkView: View {
     }
 
     private func formatDateHeader(_ iso: String) -> String {
-        let inFmt = DateFormatter()
-        inFmt.dateFormat = "yyyy-MM-dd"
-        guard let d = inFmt.date(from: iso) else { return iso }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let today = fmt.string(from: Date())
+        let tomorrow = fmt.string(from: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date())
+        guard let d = fmt.date(from: iso) else { return iso }
         let outFmt = DateFormatter()
         outFmt.locale = Locale(identifier: "ru_RU")
         outFmt.dateFormat = "d MMMM, EE"
-        return outFmt.string(from: d).capitalized
+        let label = outFmt.string(from: d).capitalized
+        if iso == today { return "Сегодня • \(label)" }
+        if iso == tomorrow { return "Завтра • \(label)" }
+        return label
     }
 
     var body: some View {

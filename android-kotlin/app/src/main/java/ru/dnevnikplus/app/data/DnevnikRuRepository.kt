@@ -279,13 +279,13 @@ object DnevnikRuRepository {
         val bellMap = parseTimetable(ttRaw)
         val lessonSubjectById = mutableMapOf<String, String>()
         val lessonTopicById = mutableMapOf<String, String>()
-        val workInfoById = mutableMapOf<String, Pair<String, String>>()
+        val workInfoById = mutableMapOf<String, Triple<String, String, String>>()
         val lessonsArr = runCatching { JSONArray(lessonsRaw.orEmpty()) }.getOrNull() ?: JSONArray()
         for (i in 0 until lessonsArr.length()) {
             val l = lessonsArr.optJSONObject(i) ?: continue
             val lid = l.optString("id_str").ifBlank { l.optString("id") }
             val subj = l.optJSONObject("subject")?.optString("name") ?: "Предмет"
-            val title = l.optString("title", "").trim()
+            val title = l.optString("title", "").takeIf { it.isNotBlank() && it != "null" } ?: ""
             if (lid.isNotBlank()) {
                 lessonSubjectById[lid] = subj
                 if (title.isNotBlank()) lessonTopicById[lid] = title
@@ -295,8 +295,9 @@ object DnevnikRuRepository {
                 val w = works.optJSONObject(j) ?: continue
                 val wid = w.optString("id_str").ifBlank { w.optString("id") }
                 val wType = w.optString("type", "DefaultNewLessonWork")
-                val wText = w.optString("text", "")
-                if (wid.isNotBlank()) workInfoById[wid] = wType to wText
+                val wText = w.optString("text", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                val wTypeId = w.optString("workType", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                if (wid.isNotBlank()) workInfoById[wid] = Triple(wType, wText, wTypeId)
             }
         }
 
@@ -358,17 +359,21 @@ object DnevnikRuRepository {
                 item.copy(attachments = merged)
             }
         } + extraHomeworkFromLessons).sortedByDescending { it.dueDate }
+        val hwByLessonId = homework.filter { !it.lessonId.isNullOrBlank() }.associateBy { it.lessonId!! }
         val schedule = baseSchedule.map { day ->
             day.copy(
                 lessons = day.lessons.map { l ->
-                    val extra = lessonFilesMap[l.id].orEmpty()
+                    val hwMatch = hwByLessonId[l.id]
+                    val extra = lessonFilesMap[l.id].orEmpty() + hwMatch?.attachments.orEmpty()
                     val resolvedRoom = roomByLessonId[l.id]?.takeIf { it.isNotBlank() } ?: l.room
+                    val resolvedHw = l.homeworkSummary?.takeIf { it.isNotBlank() }
+                        ?: hwMatch?.text?.takeIf { it.isNotBlank() }
                     if (extra.isEmpty()) {
-                        l.copy(room = resolvedRoom)
+                        l.copy(room = resolvedRoom, homeworkSummary = resolvedHw)
                     } else {
                         val existingUrls = l.attachments.map { it.url }.toSet()
-                        val merged = l.attachments + extra.filter { it.url !in existingUrls }
-                        l.copy(room = resolvedRoom, hasAttachments = true, attachments = merged)
+                        val merged = l.attachments + extra.distinctBy { it.url }.filter { it.url !in existingUrls }
+                        l.copy(room = resolvedRoom, homeworkSummary = resolvedHw, hasAttachments = true, attachments = merged)
                     }
                 },
             )
@@ -427,7 +432,7 @@ object DnevnikRuRepository {
     private fun parseMarks(
         raw: String?,
         lessonSubjectById: Map<String, String> = emptyMap(),
-        workInfoById: Map<String, Pair<String, String>> = emptyMap(),
+        workInfoById: Map<String, Triple<String, String, String>> = emptyMap(),
     ): List<Grade> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
@@ -439,31 +444,26 @@ object DnevnikRuRepository {
             val lid = obj.optString("lesson_str").ifBlank { obj.optString("lesson") }
             val wid = obj.optString("work_str").ifBlank { obj.optString("work") }
             val subject = lessonSubjectById[lid]
-                ?: obj.optJSONObject("subject")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: obj.optJSONObject("subject")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
                 ?: obj.optString("subjectName", "Предмет")
             val date = obj.optString("date", "").take(10)
             val workInfo = workInfoById[wid]
-            val workTypeName = when (workInfo?.first) {
-                "Homework" -> "Домашнее задание"
-                "ControlWork", "Control" -> "Контрольная работа"
-                "Test" -> "Тест / Проверочная"
-                "CommonWork" -> "Практическая / Зачёт"
-                else -> "Работа на уроке"
-            }
-            val reason = if (!workInfo?.second.isNullOrBlank()) {
-                "$workTypeName: ${workInfo?.second}"
-            } else {
-                workTypeName
-            }
+            val wType = workInfo?.first
+            val wText = workInfo?.second.orEmpty()
+            val wTypeId = workInfo?.third.orEmpty()
+
+            val (resolvedTypeName, inferredWeight) = resolveWorkTypeAndWeight(wType, wText, wTypeId)
+            val reason = if (wText.isNotBlank()) "$resolvedTypeName: $wText" else resolvedTypeName
             val apiWeight = obj.optInt("weight", 0)
-            val weight = if (apiWeight > 0) apiWeight else 1
+            val weight = if (apiWeight > 0) apiWeight else inferredWeight
             val weightLabel = when (weight) {
                 5 -> "Итоговая / КР"
-                4 -> "Контрольная"
-                3 -> "Важная работа"
-                2 -> "Повышенная"
-                else -> "Обычная"
+                4 -> "Контрольная / Тема"
+                3 -> "Практическая"
+                2 -> "Опрос / Самост."
+                else -> "Работа на уроке"
             }
+            val comment = obj.optString("comment").takeIf { it.isNotBlank() && it != "null" }
             result.add(
                 Grade(
                     id = obj.optString("id_str").ifBlank { obj.optString("id", "m-$i") },
@@ -473,11 +473,38 @@ object DnevnikRuRepository {
                     reason = reason,
                     weight = weight,
                     weightLabel = weightLabel,
-                    comment = obj.optString("comment").takeIf { it.isNotBlank() },
+                    comment = comment,
                 ),
             )
         }
         return result
+    }
+
+    private fun resolveWorkTypeAndWeight(wType: String?, wText: String, wTypeId: String): Pair<String, Int> {
+        when (wTypeId) {
+            "1244171727227549145" -> return "Контрольная" to 4
+            "1244171731522516479" -> return "Языковая тема" to 4
+            "1244171727227549151" -> return "Практическая работа" to 3
+            "1244171727227549168" -> return "Опрос" to 2
+            "1244171727227549150" -> return "Работа на уроке" to 1
+            "1244171727227549149" -> return "Ответ на уроке" to 1
+            "1244171731522516502", "1244171731522516504" -> return "Работа на уроке" to 1
+        }
+        val lower = wText.lowercase()
+        if (lower.contains("контрольн") || lower.contains("к/р") || Regex("\\bкр\\b").containsMatchIn(lower) || wType == "ControlWork" || wType == "Control") {
+            return "Контрольная работа" to 4
+        }
+        if (lower.contains("практич") || lower.contains("п/р") || Regex("\\bпр\\b").containsMatchIn(lower) || wType == "PracticalWork") {
+            return "Практическая работа" to 3
+        }
+        if (lower.contains("опрос") || lower.contains("тест") || lower.contains("самост") || lower.contains("провероч") || wType == "Test") {
+            return "Опрос / Проверочная" to 2
+        }
+        return when (wType) {
+            "Homework" -> "Домашнее задание" to 1
+            "CommonWork" -> "Практическая / Зачёт" to 1
+            else -> "Ответ на уроке" to 1
+        }
     }
 
     private fun parseHomeworks(
