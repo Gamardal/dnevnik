@@ -137,20 +137,31 @@ enum GradeUtils {
             .sorted { $0.subject < $1.subject }
     }
 
+    static func formatAvg(_ value: Double) -> String {
+        guard value > 0 else { return "0.00" }
+        let rounded = (value * 100).rounded(.toNearestOrEven) / 100.0
+        return String(format: "%.2f", rounded)
+    }
+
     static func fivesNeededForTarget(_ grades: [Grade], target: Double) -> Int {
+        marksNeededForTarget(grades, target: target, markValue: 5, weight: 1)
+    }
+
+    static func marksNeededForTarget(_ grades: [Grade], target: Double, markValue: Int = 5, weight: Int = 1) -> Int {
         if calculateWeightedAverage(grades) >= target { return 0 }
+        if Double(markValue) <= target { return -1 }
         var weightedSum = grades.reduce(0.0) { $0 + Double($1.value * $1.weight) }
         var totalWeight = grades.reduce(0.0) { $0 + Double($1.weight) }
         var count = 0
-        while count < 20 {
+        while count < 50 {
             count += 1
-            weightedSum += 5
-            totalWeight += 1
+            weightedSum += Double(markValue * weight)
+            totalWeight += Double(weight)
             if weightedSum / totalWeight >= target {
                 return count
             }
         }
-        return count
+        return -1
     }
 
     static func gradeColor(_ value: Int) -> Color {

@@ -68,7 +68,7 @@ struct GradesView: View {
 
                     Spacer()
 
-                    Text("Ср. взвеш.: \(String(format: "%.2f", overallWeighted))")
+                    Text("Ср. взвеш.: \(GradeUtils.formatAvg(overallWeighted))")
                         .font(.subheadline.bold())
                         .foregroundStyle(.blue)
                         .padding(.horizontal, 10)
@@ -93,7 +93,12 @@ struct GradesView: View {
                             }
                         } else {
                             ForEach(summaries) { summary in
-                                SubjectSummaryCard(summary: summary)
+                                NavigationLink {
+                                    SubjectDetailCalculatorView(summary: summary)
+                                } label: {
+                                    SubjectSummaryCard(summary: summary)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -173,16 +178,17 @@ private struct SubjectSummaryCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(summary.subject)
                         .font(.headline)
-                    Text(String(format: "Оценок: %d • Обычный ср.: %.2f", summary.gradesCount, summary.simpleAverage))
+                        .foregroundStyle(.primary)
+                    Text("Оценок: \(summary.gradesCount) • Обычный ср.: \(GradeUtils.formatAvg(summary.simpleAverage))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing) {
-                    Text(summary.gradesCount > 0 ? String(format: "%.2f", summary.weightedAverage) : "—")
+                    Text(summary.gradesCount > 0 ? GradeUtils.formatAvg(summary.weightedAverage) : "—")
                         .font(.title2.bold())
                         .foregroundStyle(summary.gradesCount > 0 ? avgColor : .secondary)
-                    Text(summary.gradesCount > 0 ? "с учётом веса" : "нет оценок")
+                    Text(summary.gradesCount > 0 ? "калькулятор ›" : "нет оценок")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -216,5 +222,211 @@ private struct SubjectSummaryCard: View {
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private struct SubjectDetailCalculatorView: View {
+    let summary: SubjectSummary
+    @State private var targetAvg: Double = 4.50
+    @State private var calcWeight: Int = 1
+    @State private var simulatedGrades: [(value: Int, weight: Int)] = []
+
+    private let targets: [(label: String, value: Double)] = [
+        ("До 3 (2.50)", 2.50),
+        ("До 4 (3.50)", 3.50),
+        ("До 5 (4.50)", 4.50),
+        ("4.60", 4.60),
+        ("4.75", 4.75),
+    ]
+
+    private var combinedGrades: [Grade] {
+        let extra = simulatedGrades.enumerated().map { idx, sim in
+            Grade(
+                id: "sim-\(idx)",
+                subject: summary.subject,
+                value: sim.value,
+                date: "План",
+                reason: "Симуляция",
+                weight: sim.weight,
+                weightLabel: "×\(sim.weight)",
+                teacher: nil,
+                comment: nil
+            )
+        }
+        return summary.grades + extra
+    }
+
+    private var simulatedAverage: Double {
+        GradeUtils.calculateWeightedAverage(combinedGrades)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Текущий балл")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(summary.gradesCount > 0 ? GradeUtils.formatAvg(summary.weightedAverage) : "—")
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(summary.weightedAverage >= 4.5 ? .green : (summary.weightedAverage >= 3.5 ? .blue : .orange))
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("Симуляция")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(combinedGrades.isEmpty ? "—" : GradeUtils.formatAvg(simulatedAverage))
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(simulatedAverage >= targetAvg ? .green : .blue)
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Сколько нужно до цели")
+                        .font(.headline)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(targets, id: \.value) { t in
+                                Button {
+                                    targetAvg = t.value
+                                } label: {
+                                    Text(t.label)
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(targetAvg == t.value ? Color.blue : Color(.tertiarySystemFill))
+                                        .foregroundStyle(targetAvg == t.value ? .white : .primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("Вес оценок:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach([1, 2, 3], id: \.self) { w in
+                            Button {
+                                calcWeight = w
+                            } label: {
+                                Text("×\(w)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(calcWeight == w ? Color.indigo : Color(.tertiarySystemFill))
+                                    .foregroundStyle(calcWeight == w ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    let need5 = GradeUtils.marksNeededForTarget(combinedGrades, target: targetAvg, markValue: 5, weight: calcWeight)
+                    let need4 = targetAvg < 4.0
+                        ? GradeUtils.marksNeededForTarget(combinedGrades, target: targetAvg, markValue: 4, weight: calcWeight)
+                        : -1
+
+                    if need5 == 0 {
+                        Text("Цель \(String(format: "%.2f", targetAvg)) уже достигнута!")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.green)
+                    } else {
+                        if need5 > 0 {
+                            Text("Нужно ещё \(need5) шт. «5» с весом ×\(calcWeight)")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.blue)
+                        }
+                        if need4 > 0 {
+                            Text("Или \(need4) шт. «4» с весом ×\(calcWeight)")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Симулятор (Что если...)")
+                            .font(.headline)
+                        Spacer()
+                        if !simulatedGrades.isEmpty {
+                            Button("Сбросить") {
+                                simulatedGrades.removeAll()
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(.red)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach([5, 4, 3, 2], id: \.self) { val in
+                            let c = GradeUtils.gradeColor(val)
+                            Button {
+                                simulatedGrades.append((val, calcWeight))
+                            } label: {
+                                Text("+\(val)")
+                                    .font(.headline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(c.opacity(0.16))
+                                    .foregroundStyle(c)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !simulatedGrades.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(simulatedGrades.enumerated()), id: \.offset) { idx, item in
+                                    let c = GradeUtils.gradeColor(item.value)
+                                    Button {
+                                        simulatedGrades.remove(at: idx)
+                                    } label: {
+                                        Text("\(item.value)×\(item.weight) ✕")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(c.opacity(0.15))
+                                            .foregroundStyle(c)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                if !summary.grades.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Все оценки (\(summary.grades.count))")
+                            .font(.headline)
+                        ForEach(summary.grades) { g in
+                            GradeFeedCard(grade: g)
+                        }
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(summary.subject)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -2,22 +2,29 @@ package ru.dnevnikplus.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.dnevnikplus.app.model.Grade
 import ru.dnevnikplus.app.model.GradeUtils
+import ru.dnevnikplus.app.model.SubjectSummary
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
 import ru.dnevnikplus.app.ui.theme.gradeColor
 import ru.dnevnikplus.app.ui.theme.weightColor
@@ -29,6 +36,15 @@ import java.util.Locale
 fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAllMonths by remember { mutableStateOf(false) }
+    var selectedSubject by remember { mutableStateOf<SubjectSummary?>(null) }
+
+    selectedSubject?.let { subj ->
+        SubjectDetailCalculatorScreen(
+            summary = subj,
+            onBack = { selectedSubject = null },
+        )
+        return
+    }
 
     val currentMonthPrefix = remember { LocalDate.now().toString().take(7) }
     val currentMonthName = remember {
@@ -89,7 +105,7 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(
-                        text = String.format(Locale.US, "%.2f", overallWeighted),
+                        text = GradeUtils.formatAvg(overallWeighted),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
@@ -242,7 +258,10 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
                     }
 
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { selectedSubject = summary },
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -263,25 +282,20 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        text = String.format(
-                                            Locale.US,
-                                            "Оценок: %d • Обычный ср.: %.2f",
-                                            summary.gradesCount,
-                                            summary.simpleAverage,
-                                        ),
+                                        text = "Оценок: ${summary.gradesCount} • Обычный ср.: ${GradeUtils.formatAvg(summary.simpleAverage)}",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = String.format(Locale.US, "%.2f", summary.weightedAverage),
+                                        text = if (summary.gradesCount > 0) GradeUtils.formatAvg(summary.weightedAverage) else "—",
                                         fontSize = 22.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = avgColor,
                                     )
                                     Text(
-                                        text = "с учётом веса",
+                                        text = if (summary.gradesCount > 0) "калькулятор ›" else "нет оценок",
                                         fontSize = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -335,6 +349,217 @@ fun GradesScreen(grades: List<Grade>, allSubjects: List<String> = emptyList()) {
             }
 
             item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubjectDetailCalculatorScreen(
+    summary: SubjectSummary,
+    onBack: () -> Unit,
+) {
+    val targets = listOf(
+        "До 3 (2.50)" to 2.50,
+        "До 4 (3.50)" to 3.50,
+        "До 5 (4.50)" to 4.50,
+        "4.60" to 4.60,
+        "4.75" to 4.75,
+    )
+    var targetAvg by remember { mutableDoubleStateOf(4.50) }
+    var calcWeight by remember { mutableIntStateOf(1) }
+    var simulated by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
+
+    val combinedGrades = remember(summary.grades, simulated) {
+        summary.grades + simulated.mapIndexed { idx, (v, w) ->
+            Grade(
+                id = "sim-$idx",
+                subject = summary.subject,
+                value = v,
+                date = "План",
+                reason = "Симуляция",
+                weight = w,
+                weightLabel = "×$w",
+            )
+        }
+    }
+    val simAvg = remember(combinedGrades) { GradeUtils.calculateWeightedAverage(combinedGrades) }
+    val need5 = remember(combinedGrades, targetAvg, calcWeight) {
+        GradeUtils.marksNeededForTarget(combinedGrades, targetAvg, markValue = 5, weight = calcWeight)
+    }
+    val need4 = remember(combinedGrades, targetAvg, calcWeight) {
+        if (targetAvg < 4.0) GradeUtils.marksNeededForTarget(combinedGrades, targetAvg, markValue = 4, weight = calcWeight) else -1
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+            }
+            Text(
+                text = summary.subject,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text("Текущий балл", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = if (summary.gradesCount > 0) GradeUtils.formatAvg(summary.weightedAverage) else "—",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Симуляция", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = if (combinedGrades.isNotEmpty()) GradeUtils.formatAvg(simAvg) else "—",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (simAvg >= targetAvg) BrandSuccess else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Сколько нужно до цели", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(targets) { (label, value) ->
+                        FilterChip(
+                            selected = targetAvg == value,
+                            onClick = { targetAvg = value },
+                            label = { Text(label, fontSize = 12.sp) },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Вес:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf(1, 2, 3).forEach { w ->
+                        FilterChip(
+                            selected = calcWeight == w,
+                            onClick = { calcWeight = w },
+                            label = { Text("×$w") },
+                        )
+                    }
+                }
+                when {
+                    need5 == 0 -> Text(
+                        text = "Цель ${String.format(Locale.US, "%.2f", targetAvg)} уже достигнута!",
+                        fontWeight = FontWeight.Bold,
+                        color = BrandSuccess,
+                    )
+                    need5 > 0 -> {
+                        Text(
+                            text = "Нужно ещё $need5 шт. «5» с весом ×$calcWeight",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (need4 > 0) {
+                            Text(
+                                text = "Или $need4 шт. «4» с весом ×$calcWeight",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Симулятор (Что если...)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    if (simulated.isNotEmpty()) {
+                        TextButton(onClick = { simulated = emptyList() }) { Text("Сбросить") }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(5, 4, 3, 2).forEach { v ->
+                        val c = gradeColor(v)
+                        Button(
+                            onClick = { simulated = simulated + (v to calcWeight) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.copy(alpha = 0.16f), contentColor = c),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("+$v", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+                if (simulated.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        simulated.forEachIndexed { idx, (v, w) ->
+                            val c = gradeColor(v)
+                            FilterChip(
+                                selected = true,
+                                onClick = { simulated = simulated.filterIndexed { i, _ -> i != idx } },
+                                label = { Text("${v}×$w ✕", color = c, fontWeight = FontWeight.Bold) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (summary.grades.isNotEmpty()) {
+            Text("Все оценки (${summary.grades.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            summary.grades.forEach { g ->
+                val c = gradeColor(g.value)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("${g.value}", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = c)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(g.reason, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${g.date} • Важность ×${g.weight}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
         }
     }
 }

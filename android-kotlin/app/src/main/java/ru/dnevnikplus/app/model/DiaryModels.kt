@@ -137,17 +137,33 @@ object GradeUtils {
             .sortedBy { it.subject }
     }
 
-    fun fivesNeededForTarget(grades: List<Grade>, target: Double): Int {
+    fun formatAvg(value: Double): String {
+        if (value <= 0.0) return "0.00"
+        return java.math.BigDecimal.valueOf(value)
+            .setScale(2, java.math.RoundingMode.HALF_EVEN)
+            .toPlainString()
+    }
+
+    fun fivesNeededForTarget(grades: List<Grade>, target: Double): Int =
+        marksNeededForTarget(grades, target, markValue = 5, weight = 1)
+
+    fun marksNeededForTarget(
+        grades: List<Grade>,
+        target: Double,
+        markValue: Int = 5,
+        weight: Int = 1,
+    ): Int {
         if (calculateWeightedAverage(grades) >= target) return 0
+        if (markValue.toDouble() <= target) return -1
         var weightedSum = grades.sumOf { it.value * it.weight }.toDouble()
         var totalWeight = grades.sumOf { it.weight }.toDouble()
         var count = 0
-        while (count < 20) {
+        while (count < 50) {
             count++
-            weightedSum += 5.0
-            totalWeight += 1.0
+            weightedSum += (markValue * weight).toDouble()
+            totalWeight += weight.toDouble()
             if (weightedSum / totalWeight >= target) return count
         }
-        return count
+        return -1
     }
 }
