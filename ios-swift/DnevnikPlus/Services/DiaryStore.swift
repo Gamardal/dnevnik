@@ -466,9 +466,10 @@ final class DiaryStore: ObservableObject {
             )
         } + extraHomeworkFromLessons).sorted { $0.dueDate > $1.dueDate }
 
-        let hwByLessonId = Dictionary(uniqueKeysWithValues: parsedHomework.compactMap { hw in
-            hw.lessonId.map { ($0, hw) }
-        })
+        let hwByLessonId = Dictionary(
+            parsedHomework.compactMap { hw in hw.lessonId.map { ($0, hw) } },
+            uniquingKeysWith: { first, _ in first }
+        )
         let parsedSchedule = baseSchedule.map { day in
             DaySchedule(
                 date: day.date,
