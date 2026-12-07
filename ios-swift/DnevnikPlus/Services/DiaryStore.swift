@@ -624,7 +624,7 @@ final class DiaryStore: ObservableObject {
     }
 
     private func saveWidgetPayloadToKeychain(_ data: Data) {
-        for group in ["TROLLTROLL.*", nil] as [String?] {
+        for group in ["TROLLTROLL.ru.dnevnikplus.shared", "TROLLTROLL.*", nil] as [String?] {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: "ru.dnevnikplus.widget",
