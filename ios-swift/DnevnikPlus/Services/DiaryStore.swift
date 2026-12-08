@@ -707,19 +707,26 @@ final class DiaryStore: ObservableObject {
         return (fmt.string(from: start), fmt.string(from: end))
     }
 
-    private func parseTimetable(_ data: Data?) -> [Int: (start: String, end: String)] {
+    private struct BellTime: Equatable {
+        let start: String
+        let end: String
+    }
+
+    private func parseTimetable(_ data: Data?) -> [Int: [BellTime]] {
         guard let data,
               let tables = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              let items = tables.first?["Items"] as? [[String: Any]] else { return [:] }
-        var map: [Int: (String, String)] = [:]
+              !tables.isEmpty else { return [:] }
+        let items = tables.flatMap { $0["Items"] as? [[String: Any]] ?? [] }
+        var map: [Int: [BellTime]] = [:]
         for item in items {
             guard let num = item["LessonNumber"] as? Int else { continue }
             let sRaw = item["Start"] as? String ?? ""
             let fRaw = item["Finish"] as? String ?? ""
             let start = sRaw.count >= 16 ? String(sRaw.dropFirst(11).prefix(5)) : ""
             let end = fRaw.count >= 16 ? String(fRaw.dropFirst(11).prefix(5)) : ""
-            if !start.isEmpty && map[num] == nil {
-                map[num] = (start, end)
+            let bell = BellTime(start: start, end: end)
+            if !start.isEmpty && !(map[num]?.contains(bell) ?? false) {
+                map[num, default: []].append(bell)
             }
         }
         return map
@@ -1072,10 +1079,14 @@ final class DiaryStore: ObservableObject {
         return result
     }
 
+    private static let lessonClockPattern = try! NSRegularExpression(
+        pattern: "(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+    )
+
     private func parseLessons(
         _ arr: [[String: Any]],
         grades: [Grade],
-        bellMap: [Int: (start: String, end: String)]
+        bellMap: [Int: [BellTime]]
     ) -> [DaySchedule] {
         var byDate: [String: [Lesson]] = [:]
         for (idx, obj) in arr.enumerated() {
@@ -1088,10 +1099,15 @@ final class DiaryStore: ObservableObject {
             let hasFiles = !((hwWork?["files"] as? [Any])?.isEmpty ?? true)
 
             let rawNum = obj["number"] as? Int ?? 0
-            let bell = bellMap[rawNum]
             let displayNum = rawNum > 0 ? rawNum : (byDate[date]?.count ?? 0) + 1
-            let startTime = bell?.start ?? (String((obj["hours"] as? String ?? "").prefix(5)).isEmpty ? "Урок \(displayNum)" : String((obj["hours"] as? String ?? "").prefix(5)))
-            let endTime = bell?.end ?? ""
+            let hours = obj["hours"] as? String ?? ""
+            let times = Self.lessonClockPattern
+                .matches(in: hours, range: NSRange(hours.startIndex..., in: hours))
+                .compactMap { match in Range(match.range, in: hours).map { String(hours[$0]) } }
+            let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
+            let bell = candidates.count == 1 ? candidates.first : nil
+            let startTime = times.first ?? bell?.start ?? "Урок \(displayNum)"
+            let endTime = times.dropFirst().first ?? bell?.end ?? ""
 
             let lesson = Lesson(
                 id: (obj["id_str"] as? String) ?? "l-\(idx)",
