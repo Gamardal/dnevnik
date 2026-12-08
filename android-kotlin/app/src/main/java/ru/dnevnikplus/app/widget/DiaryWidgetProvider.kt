@@ -47,9 +47,6 @@ class DiaryWidgetProvider : AppWidgetProvider() {
             val height = appWidgetManager.getAppWidgetOptions(appWidgetId)
                 .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
             val tall = height >= 160
-            val headerHeight = if (tall) 82 else 62
-            val rowHeight = if (tall) 21 else 16
-            val rowCount = ((height - headerHeight) / rowHeight).coerceIn(0, 6)
             views.setTextViewTextSize(R.id.widget_subject, TypedValue.COMPLEX_UNIT_SP, if (tall) 17f else 14f)
             views.setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, if (tall) 13f else 11f)
             views.setTextViewText(R.id.widget_day, computed.dayTitle)
@@ -58,7 +55,7 @@ class DiaryWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_time, computed.nextTime)
             views.removeAllViews(R.id.widget_schedule_list)
             if (computed.scheduleLines.isNotBlank()) {
-                computed.scheduleLines.lineSequence().take(rowCount).forEach { line ->
+                computed.scheduleLines.lineSequence().forEach { line ->
                     val row = RemoteViews(context.packageName, R.layout.widget_schedule_row)
                     row.setTextViewText(R.id.widget_row_text, line)
                     row.setTextViewTextSize(R.id.widget_row_text, TypedValue.COMPLEX_UNIT_SP, if (tall) 14f else 11f)
@@ -195,7 +192,7 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         val roomSuffix = first?.room?.takeIf { it.isNotBlank() && it != "—" }?.let { " • $it" }.orEmpty()
         val nextTime = "$timeRange$roomSuffix"
 
-        val scheduleLines = displayLessons.drop(1).take(6).joinToString("\n") { l ->
+        val scheduleLines = displayLessons.drop(1).joinToString("\n") { l ->
             val t = l.startTime.ifBlank { "${l.number} ур." }
             "$t  ·  ${l.subject}"
         }
