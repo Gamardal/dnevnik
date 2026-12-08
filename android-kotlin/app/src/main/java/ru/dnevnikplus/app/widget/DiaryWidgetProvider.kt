@@ -7,7 +7,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.util.TypedValue
-import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
 import ru.dnevnikplus.app.MainActivity
@@ -53,17 +52,18 @@ class DiaryWidgetProvider : AppWidgetProvider() {
             val rowCount = ((height - headerHeight) / rowHeight).coerceIn(0, 6)
             views.setTextViewTextSize(R.id.widget_subject, TypedValue.COMPLEX_UNIT_SP, if (tall) 17f else 14f)
             views.setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, if (tall) 13f else 11f)
-            views.setTextViewTextSize(R.id.widget_schedule_list, TypedValue.COMPLEX_UNIT_SP, if (tall) 14f else 11f)
             views.setTextViewText(R.id.widget_day, computed.dayTitle)
             views.setTextViewText(R.id.widget_avg, "Ср. ${computed.avg}")
             views.setTextViewText(R.id.widget_subject, computed.nextSubject)
             views.setTextViewText(R.id.widget_time, computed.nextTime)
-            val schedule = computed.scheduleLines.lineSequence().take(rowCount).joinToString("\n")
-            if (schedule.isBlank()) {
-                views.setViewVisibility(R.id.widget_schedule_list, View.GONE)
-            } else {
-                views.setViewVisibility(R.id.widget_schedule_list, View.VISIBLE)
-                views.setTextViewText(R.id.widget_schedule_list, schedule)
+            views.removeAllViews(R.id.widget_schedule_list)
+            if (computed.scheduleLines.isNotBlank()) {
+                computed.scheduleLines.lineSequence().take(rowCount).forEach { line ->
+                    val row = RemoteViews(context.packageName, R.layout.widget_schedule_row)
+                    row.setTextViewText(R.id.widget_row_text, line)
+                    row.setTextViewTextSize(R.id.widget_row_text, TypedValue.COMPLEX_UNIT_SP, if (tall) 14f else 11f)
+                    views.addView(R.id.widget_schedule_list, row)
+                }
             }
 
             val intent = Intent(context, MainActivity::class.java)
@@ -197,8 +197,7 @@ class DiaryWidgetProvider : AppWidgetProvider() {
 
         val scheduleLines = displayLessons.drop(1).take(6).joinToString("\n") { l ->
             val t = l.startTime.ifBlank { "${l.number} ур." }
-            val rm = if (l.room.isNotBlank() && l.room != "—") " (${l.room})" else ""
-            "$t  ${l.subject}$rm"
+            "$t  ·  ${l.subject}"
         }
 
         val refreshMillis = if (useToday && first != null) {

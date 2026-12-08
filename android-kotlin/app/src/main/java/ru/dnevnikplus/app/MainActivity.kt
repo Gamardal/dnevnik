@@ -330,6 +330,7 @@ private fun DnevnikPlusRoot() {
                                     session = activeSession,
                                     onLogout = {
                                         SessionStorage.clear(context)
+                                        ru.dnevnikplus.app.worker.TomorrowScheduleNotification.cancel(context)
                                         session = null
                                         snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())
                                         homework = emptyList()

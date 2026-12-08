@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import ru.dnevnikplus.app.worker.TomorrowScheduleNotification
 import ru.dnevnikplus.app.data.AppUpdater
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.ui.theme.BrandDanger
@@ -195,6 +196,30 @@ fun ProfileScreen(
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
                 Text("Проверить обновления (v${AppUpdater.currentVersionName(ctx)})", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (!session.isDemo) {
+            var reminderEnabled by remember { mutableStateOf(TomorrowScheduleNotification.isEnabled(ctx)) }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Расписание на завтра", fontWeight = FontWeight.Bold)
+                        Text("Уведомление вечером после 20:00", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = reminderEnabled, onCheckedChange = {
+                        reminderEnabled = it
+                        TomorrowScheduleNotification.setEnabled(ctx, it)
+                    })
+                }
             }
         }
 
