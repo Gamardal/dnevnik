@@ -1122,10 +1122,8 @@ final class DiaryStore: ObservableObject {
             let displayNum = rawNum > 0 ? rawNum : (byDate[date]?.count ?? 0) + 1
             let hours = obj["hours"] as? String ?? ""
             let times = Self.clockTimes(hours)
-            let weekday = calendarDate.date(from: date).map { weekdayName.string(from:             let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
-            let bell = candidates.count == 1 ? candidates.first : nil).lowercased() }
-            let bell = weekday.flatMap { bellMap[            let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
-            let bell = candidates.count == 1 ? candidates.first : nil]?[rawNum] }
+            let weekday = calendarDate.date(from: date).map { weekdayName.string(from: $0).lowercased() }
+            let bell = weekday.flatMap { bellMap[$0]?[rawNum] }
             let startTime = bell?.start ?? times.first ?? "Урок \(displayNum)"
             let endTime = bell?.end ?? times.dropFirst().first ?? ""
 
