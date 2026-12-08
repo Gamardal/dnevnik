@@ -407,7 +407,7 @@ final class DiaryStore: ObservableObject {
         let cookies = currentSession.cookies ?? ""
 
         let lessonFilesMap: [String: [Attachment]]
-        let webMeta: (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)], personalLessonIds: Set<String>)
+        let webMeta: (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)], personalLessonIds: Set<String>, times: [String: BellTime])
         if !cookies.isEmpty && !schoolId.isEmpty {
             async let filesTask = lessonIds.isEmpty ? [:] : fetchLessonAttachments(schoolId: schoolId, lessonIds: lessonIds, cookies: cookies)
             async let metaTask = fetchWebDiaryMetadata(personId: personId, schoolId: schoolId, groupId: groupId, cookies: cookies)
@@ -415,7 +415,7 @@ final class DiaryStore: ObservableObject {
             webMeta = await metaTask
         } else {
             lessonFilesMap = [:]
-            webMeta = ([:], [:], [:], [])
+            webMeta = ([:], [:], [:], [], [:])
         }
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById, schoolWorkTypes: webMeta.workTypes)
         let rawBaseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
@@ -509,8 +509,8 @@ final class DiaryStore: ObservableObject {
                     return Lesson(
                         id: l.id,
                         number: l.number,
-                        startTime: l.startTime,
-                        endTime: l.endTime,
+                        startTime: webMeta.times[l.id]?.start ?? l.startTime,
+                        endTime: webMeta.times[l.id]?.end ?? l.endTime,
                         subject: l.subject,
                         room: resolvedRoom,
                         teacher: l.teacher,
@@ -932,8 +932,8 @@ final class DiaryStore: ObservableObject {
         }
     }
 
-    private func fetchWebDiaryMetadata(personId: String, schoolId: String, groupId: String, cookies: String) async -> (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)], personalLessonIds: Set<String>) {
-        guard let feedUrl = URL(string: "https://dnevnik.ru/userfeed") else { return ([:], [:], [:], []) }
+    private func fetchWebDiaryMetadata(personId: String, schoolId: String, groupId: String, cookies: String) async -> (rooms: [String: String], attach: [String: String], workTypes: [String: (String, Int)], personalLessonIds: Set<String>, times: [String: BellTime]) {
+        guard let feedUrl = URL(string: "https://dnevnik.ru/userfeed") else { return ([:], [:], [:], [], [:]) }
         var feedReq = URLRequest(url: feedUrl)
         feedReq.timeoutInterval = 8
         feedReq.setValue(cookies, forHTTPHeaderField: "Cookie")
@@ -941,7 +941,7 @@ final class DiaryStore: ObservableObject {
         guard let (_, resp) = try? await URLSession.shared.data(for: feedReq),
               let finalUrl = resp.url?.absoluteString,
               let range = finalUrl.range(of: "/r/[^/]+", options: .regularExpression) else {
-            return ([:], [:], [:], [])
+            return ([:], [:], [:], [], [:])
         }
         let regionPrefix = String(finalUrl[range])
         let nowSec = Int(Date().timeIntervalSince1970)
@@ -951,6 +951,7 @@ final class DiaryStore: ObservableObject {
         var rooms: [String: String] = [:]
         var attach: [String: String] = [:]
         var personalIds: Set<String> = []
+        var times: [String: BellTime] = [:]
         if let diaryUrl = URL(string: "https://dnevnik.ru\(regionPrefix)/api/v2/marks/diary?personId=\(personId)&schoolId=\(schoolId)&startDate=\(startSec)&finishDate=\(endSec)") {
             var req = URLRequest(url: diaryUrl)
             req.timeoutInterval = 10
@@ -964,6 +965,12 @@ final class DiaryStore: ObservableObject {
                     for l in (d["lessons"] as? [[String: Any]] ?? []) {
                         guard let lid = l["id"] as? String, !lid.isEmpty else { continue }
                         personalIds.insert(lid)
+                        let start = Self.clockTimes((l["startTime"] as? String) ?? (l["start"] as? String) ?? "").first
+                        let end = Self.clockTimes((l["endTime"] as? String) ?? (l["finishTime"] as? String) ?? (l["finish"] as? String) ?? "").first
+                        let hours = Self.clockTimes(l["hours"] as? String ?? l["time"] as? String ?? "")
+                        if let start = start ?? hours.first, let end = end ?? hours.dropFirst().first {
+                            times[lid] = BellTime(start: start, end: end)
+                        }
                         if let place = (l["place"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
                             rooms[lid] = place
                         }
@@ -1001,7 +1008,7 @@ final class DiaryStore: ObservableObject {
                 }
             }
         }
-        return (rooms, attach, workTypes, personalIds)
+        return (rooms, attach, workTypes, personalIds, times)
     }
 
     private func resolveLessonBaseUrl(schoolId: String, firstLessonId: String, cookies: String) async -> String {
@@ -1080,8 +1087,17 @@ final class DiaryStore: ObservableObject {
     }
 
     private static let lessonClockPattern = try! NSRegularExpression(
-        pattern: "(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+        pattern: "(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"
     )
+
+    private static func clockTimes(_ value: String) -> [String] {
+        lessonClockPattern.matches(in: value, range: NSRange(value.startIndex..., in: value))
+            .compactMap { match in
+                guard let range = Range(match.range, in: value) else { return nil }
+                let time = String(value[range])
+                return time.count == 4 ? "0" + time : time
+            }
+    }
 
     private func parseLessons(
         _ arr: [[String: Any]],
@@ -1101,9 +1117,7 @@ final class DiaryStore: ObservableObject {
             let rawNum = obj["number"] as? Int ?? 0
             let displayNum = rawNum > 0 ? rawNum : (byDate[date]?.count ?? 0) + 1
             let hours = obj["hours"] as? String ?? ""
-            let times = Self.lessonClockPattern
-                .matches(in: hours, range: NSRange(hours.startIndex..., in: hours))
-                .compactMap { match in Range(match.range, in: hours).map { String(hours[$0]) } }
+            let times = Self.clockTimes(hours)
             let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
             let bell = candidates.count == 1 ? candidates.first : nil
             let startTime = times.first ?? bell?.start ?? "Урок \(displayNum)"
