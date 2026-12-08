@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
@@ -44,15 +45,25 @@ class DiaryWidgetProvider : AppWidgetProvider() {
 
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.widget_diary)
+            val height = appWidgetManager.getAppWidgetOptions(appWidgetId)
+                .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+            val tall = height >= 160
+            val headerHeight = if (tall) 82 else 62
+            val rowHeight = if (tall) 21 else 16
+            val rowCount = ((height - headerHeight) / rowHeight).coerceIn(0, 6)
+            views.setTextViewTextSize(R.id.widget_subject, TypedValue.COMPLEX_UNIT_SP, if (tall) 17f else 14f)
+            views.setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, if (tall) 13f else 11f)
+            views.setTextViewTextSize(R.id.widget_schedule_list, TypedValue.COMPLEX_UNIT_SP, if (tall) 14f else 11f)
             views.setTextViewText(R.id.widget_day, computed.dayTitle)
             views.setTextViewText(R.id.widget_avg, "Ср. ${computed.avg}")
             views.setTextViewText(R.id.widget_subject, computed.nextSubject)
             views.setTextViewText(R.id.widget_time, computed.nextTime)
-            if (computed.scheduleLines.isBlank()) {
+            val schedule = computed.scheduleLines.lineSequence().take(rowCount).joinToString("\n")
+            if (schedule.isBlank()) {
                 views.setViewVisibility(R.id.widget_schedule_list, View.GONE)
             } else {
                 views.setViewVisibility(R.id.widget_schedule_list, View.VISIBLE)
-                views.setTextViewText(R.id.widget_schedule_list, computed.scheduleLines)
+                views.setTextViewText(R.id.widget_schedule_list, schedule)
             }
 
             val intent = Intent(context, MainActivity::class.java)
@@ -170,26 +181,23 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         val useToday = todayDay != null && todayRemaining.isNotEmpty()
         val targetDay = if (useToday) todayDay!! else (nextSchoolDay ?: days.last())
         val displayLessons = if (useToday) todayRemaining else targetDay.lessons
-        val isNextDay = targetDay.date > today
-
-        val shortDate = runCatching {
-            val d = LocalDate.parse(targetDay.date)
-            "${d.dayOfMonth}.${d.monthValue.toString().padStart(2, '0')}"
-        }.getOrDefault("")
-        val prefix = if (isNextDay) "След. • " else ""
-        val headerDay = "$prefix${targetDay.dayTitle}${if (shortDate.isNotEmpty()) " ($shortDate)" else ""} • ${targetDay.lessons.size} ур."
+        val headerDay = runCatching {
+            LocalDate.parse(targetDay.date).format(
+                DateTimeFormatter.ofPattern("EE dd.MM", java.util.Locale.forLanguageTag("ru")),
+            )
+        }.getOrDefault(targetDay.dayTitle)
 
         val first = displayLessons.firstOrNull()
         val nextSubject = first?.subject ?: "Нет уроков"
         val timeRange = listOf(first?.startTime.orEmpty(), first?.endTime.orEmpty())
             .filter { it.isNotBlank() }
             .joinToString(" – ")
-        val roomSuffix = first?.room?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+        val roomSuffix = first?.room?.takeIf { it.isNotBlank() && it != "—" }?.let { " • $it" }.orEmpty()
         val nextTime = "$timeRange$roomSuffix"
 
         val scheduleLines = displayLessons.drop(1).take(6).joinToString("\n") { l ->
             val t = l.startTime.ifBlank { "${l.number} ур." }
-            val rm = if (l.room.isNotBlank()) " (${l.room})" else ""
+            val rm = if (l.room.isNotBlank() && l.room != "—") " (${l.room})" else ""
             "$t  ${l.subject}$rm"
         }
 
