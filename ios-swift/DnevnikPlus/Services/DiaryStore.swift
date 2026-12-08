@@ -360,9 +360,7 @@ final class DiaryStore: ObservableObject {
         async let hwReq: Data? = schoolId.isEmpty
             ? nil
             : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(semStart)&endDate=\(semEnd)", token: token))
-        async let ttReq: Data? = schoolId.isEmpty
-            ? nil
-            : (try? await apiGet("https://api.dnevnik.ru/v2/schools/\(schoolId)/timetables", token: token))
+        async let ttReq = try? apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/timetables", token: token)
 
         let lessonsData = try? await lessonsReq
         let marksData = try? await marksReq
@@ -712,24 +710,24 @@ final class DiaryStore: ObservableObject {
         let end: String
     }
 
-    private func parseTimetable(_ data: Data?) -> [Int: [BellTime]] {
+    private func parseTimetable(_ data: Data?) -> [String: [Int: BellTime]] {
         guard let data,
-              let tables = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              !tables.isEmpty else { return [:] }
-        let items = tables.flatMap { $0["Items"] as? [[String: Any]] ?? [] }
-        var map: [Int: [BellTime]] = [:]
+              let table = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = table["Items"] as? [[String: Any]] else { return [:] }
+        var times: [String: [Int: BellTime]] = [:]
         for item in items {
-            guard let num = item["LessonNumber"] as? Int else { continue }
-            let sRaw = item["Start"] as? String ?? ""
-            let fRaw = item["Finish"] as? String ?? ""
-            let start = sRaw.count >= 16 ? String(sRaw.dropFirst(11).prefix(5)) : ""
-            let end = fRaw.count >= 16 ? String(fRaw.dropFirst(11).prefix(5)) : ""
-            let bell = BellTime(start: start, end: end)
-            if !start.isEmpty && !(map[num]?.contains(bell) ?? false) {
-                map[num, default: []].append(bell)
+            guard (item["Type"] as? String ?? "Lesson") == "Lesson",
+                  let number = item["LessonNumber"] as? Int, number >= 0,
+                  let days = item["DaysOfWeek"] as? [String],
+                  let start = Self.clockTimes(item["Start"] as? String ?? "").first else { continue }
+            let end = Self.clockTimes(item["Finish"] as? String ?? "").first ?? ""
+            for weekday in days.map({ $0.lowercased() }) {
+                if times[weekday]?[number] == nil {
+                    times[weekday, default: [:]][number] = BellTime(start: start, end: end)
+                }
             }
         }
-        return map
+        return times
     }
 
     private func apiGet(_ urlString: String, token: String) async throws -> Data {
@@ -1102,8 +1100,14 @@ final class DiaryStore: ObservableObject {
     private func parseLessons(
         _ arr: [[String: Any]],
         grades: [Grade],
-        bellMap: [Int: [BellTime]]
+        bellMap: [String: [Int: BellTime]]
     ) -> [DaySchedule] {
+        let calendarDate = DateFormatter()
+        calendarDate.locale = Locale(identifier: "en_US_POSIX")
+        calendarDate.dateFormat = "yyyy-MM-dd"
+        let weekdayName = DateFormatter()
+        weekdayName.locale = Locale(identifier: "en_US_POSIX")
+        weekdayName.dateFormat = "EEEE"
         var byDate: [String: [Lesson]] = [:]
         for (idx, obj) in arr.enumerated() {
             let date = String((obj["date"] as? String ?? "").prefix(10))
@@ -1118,10 +1122,12 @@ final class DiaryStore: ObservableObject {
             let displayNum = rawNum > 0 ? rawNum : (byDate[date]?.count ?? 0) + 1
             let hours = obj["hours"] as? String ?? ""
             let times = Self.clockTimes(hours)
-            let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
-            let bell = candidates.count == 1 ? candidates.first : nil
-            let startTime = times.first ?? bell?.start ?? "Урок \(displayNum)"
-            let endTime = times.dropFirst().first ?? bell?.end ?? ""
+            let weekday = calendarDate.date(from: date).map { weekdayName.string(from:             let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
+            let bell = candidates.count == 1 ? candidates.first : nil).lowercased() }
+            let bell = weekday.flatMap { bellMap[            let candidates = (bellMap[rawNum] ?? []).filter { times.first == nil || $0.start == times.first }
+            let bell = candidates.count == 1 ? candidates.first : nil]?[rawNum] }
+            let startTime = bell?.start ?? times.first ?? "Урок \(displayNum)"
+            let endTime = bell?.end ?? times.dropFirst().first ?? ""
 
             let lesson = Lesson(
                 id: (obj["id_str"] as? String) ?? "l-\(idx)",
