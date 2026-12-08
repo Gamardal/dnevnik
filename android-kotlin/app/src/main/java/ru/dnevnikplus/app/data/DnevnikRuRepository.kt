@@ -273,7 +273,7 @@ object DnevnikRuRepository {
         }.getOrNull()
 
         val ttRaw = runCatching {
-            httpGet("https://api.dnevnik.ru/v2/schools/$schoolId/timetables", "", token)
+            httpGet("https://api.dnevnik.ru/v2/edu-groups/$groupId/timetables", "", token)
         }.getOrNull()
 
         val bellMap = parseTimetable(ttRaw)
@@ -430,22 +430,27 @@ object DnevnikRuRepository {
         return today.minusDays(120).toString() to today.plusDays(14).toString()
     }
 
-    private fun parseTimetable(raw: String?): Map<Int, Pair<String, String>> {
+    private fun parseTimetable(raw: String?): Map<Pair<DayOfWeek, Int>, Pair<String, String>> {
         if (raw.isNullOrBlank()) return emptyMap()
-        val tables = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyMap()
-        val items = tables.optJSONObject(0)?.optJSONArray("Items") ?: return emptyMap()
-        val map = mutableMapOf<Int, Pair<String, String>>()
+        val items = runCatching { JSONObject(raw).optJSONArray("Items") }.getOrNull()
+            ?: return emptyMap()
+        val times = mutableMapOf<Pair<DayOfWeek, Int>, Pair<String, String>>()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            val num = item.optInt("LessonNumber", -1)
-            if (num < 0 || map.containsKey(num)) continue
-            val sRaw = item.optString("Start")
-            val fRaw = item.optString("Finish")
-            val start = if (sRaw.length >= 16) sRaw.substring(11, 16) else ""
-            val end = if (fRaw.length >= 16) fRaw.substring(11, 16) else ""
-            if (start.isNotBlank()) map[num] = start to end
+            if (item.optString("Type", "Lesson") != "Lesson") continue
+            val number = item.optInt("LessonNumber", -1)
+            if (number < 0) continue
+            val start = item.optString("Start").drop(11).take(5)
+            val end = item.optString("Finish").drop(11).take(5)
+            if (start.isBlank()) continue
+            val days = item.optJSONArray("DaysOfWeek") ?: continue
+            for (day in DayOfWeek.entries) {
+                if ((0 until days.length()).any { days.optString(it).equals(day.name, ignoreCase = true) }) {
+                    times.putIfAbsent(day to number, start to end)
+                }
+            }
         }
-        return map
+        return times
     }
 
     private fun parseMarks(
@@ -818,7 +823,7 @@ object DnevnikRuRepository {
         raw: String?,
         monday: LocalDate,
         grades: List<Grade>,
-        bellMap: Map<Int, Pair<String, String>> = emptyMap(),
+        bellMap: Map<Pair<DayOfWeek, Int>, Pair<String, String>> = emptyMap(),
     ): List<DaySchedule> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
@@ -831,7 +836,8 @@ object DnevnikRuRepository {
                 ?: obj.optString("subjectName", "Урок")
             val list = byDate.getOrPut(date) { mutableListOf() }
             val rawNum = obj.optInt("number", 0)
-            val bell = bellMap[rawNum]
+            val weekday = runCatching { LocalDate.parse(date).dayOfWeek }.getOrNull()
+            val bell = weekday?.let { bellMap[it to rawNum] }
             val displayNum = if (rawNum > 0) rawNum else list.size + 1
             val startTime = bell?.first ?: obj.optString("hours", "").take(5).ifBlank { "Урок $displayNum" }
             val endTime = bell?.second ?: ""
