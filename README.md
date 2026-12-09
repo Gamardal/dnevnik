@@ -24,7 +24,8 @@
 - **Умное расписание** — персональная фильтрация по подгруппам ученика, расписание звонков по дням недели (уровень группы и школы), номера кабинетов и компактная лента дней с месяцем. По нажатию на урок открывается карточка с темой, полным ДЗ и прикреплёнными файлами.
 - **Оценки с реальными весами школы** — лента с причиной и важностью (`×1`–`×5`), вкладка «По предметам» с точным расчётом средневзвешенного балла и **интерактивным калькулятором** (можно подбирать нужные оценки до цели и редактировать существующие).
 - **Домашние задания и вложения** — фильтры («Актуальные», «С файлами», «Выполнено», «Все»), сохранение отметок выполнения, индикация обязательности прикрепления файла и скачивание/просмотр материалов (`FileProvider` на Android, `QuickLook` на iOS).
-- **Виджеты и уведомления** — тёмный адаптивный виджет рабочего стола на Android (независимый от системного масштаба шрифта, с кнопкой обновления и текущим уроком) и виджет WidgetKit для iOS (экран «Домой» и экран блокировки), уведомления о новых оценках и вечернее напоминание «Расписание на завтра» после 20:00.
+- **Виджеты и уведомления** — тёмный адаптивный виджет рабочего стола на Android (независимый от системного масштаба шрифта, с кнопкой обновления и текущим уроком), уведомления о новых оценках и вечернее напоминание «Расписание на завтра» после 20:00.
+  > **Примечание для iOS:** виджеты на iOS временно не работают при установке через TrollStore из-за ограничений App Group и прав расширений.
 - **Офлайн-кэш и автообновление** — мгновенный запуск из локального кэша, проверка обновлений в GitHub Releases на Android и готовый источник [`altstore-source.json`](altstore-source.json) для AltStore / SideStore / TrollStore на iOS.
 
 ---
@@ -50,13 +51,13 @@
     <td align="center"><b>Лента оценок</b></td>
     <td align="center"><b>По предметам</b></td>
     <td align="center"><b>Калькулятор оценок</b></td>
-    <td align="center"></td>
+    <td align="center"><b>Профиль</b></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/grades.png" width="190" alt="Лента оценок Android" /></td>
     <td><img src="docs/screenshots/subjects.png" width="190" alt="По предметам Android" /></td>
     <td><img src="docs/screenshots/calculator.png" width="190" alt="Калькулятор оценок Android" /></td>
-    <td></td>
+    <td><img src="docs/screenshots/profile.png" width="190" alt="Профиль Android" /></td>
   </tr>
 </table>
 
@@ -65,27 +66,28 @@
 <table>
   <tr>
     <td align="center"><b>Расписание</b></td>
-    <td align="center"><b>По предметам</b></td>
-    <td align="center"><b>Калькулятор оценок</b></td>
+    <td align="center"><b>Детали урока</b></td>
     <td align="center"><b>Задания</b></td>
+    <td align="center"><b>Профиль</b></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/ios-schedule.jpg" width="190" alt="Расписание iOS" /></td>
-    <td><img src="docs/screenshots/ios-subjects.jpg" width="190" alt="По предметам iOS" /></td>
-    <td><img src="docs/screenshots/ios-calculator.jpg" width="190" alt="Калькулятор оценок iOS" /></td>
+    <td><img src="docs/screenshots/ios-lesson-detail.jpg" width="190" alt="Детали урока iOS" /></td>
     <td><img src="docs/screenshots/ios-homework.jpg" width="190" alt="Задания iOS" /></td>
+    <td><img src="docs/screenshots/ios-profile.jpg" width="190" alt="Профиль iOS" /></td>
   </tr>
+</table>
+
+<table>
   <tr>
     <td align="center"><b>Лента оценок</b></td>
-    <td align="center"><b>Профиль и обновления</b></td>
-    <td align="center"></td>
-    <td align="center"></td>
+    <td align="center"><b>По предметам</b></td>
+    <td align="center"><b>Калькулятор оценок</b></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/ios-grades.jpg" width="190" alt="Лента оценок iOS" /></td>
-    <td><img src="docs/screenshots/ios-profile.jpg" width="190" alt="Профиль iOS" /></td>
-    <td></td>
-    <td></td>
+    <td><img src="docs/screenshots/ios-subjects.jpg" width="190" alt="По предметам iOS" /></td>
+    <td><img src="docs/screenshots/ios-calculator.jpg" width="190" alt="Калькулятор оценок iOS" /></td>
   </tr>
 </table>
 
@@ -98,7 +100,7 @@
 2. Установите APK на устройство. Новые версии приложение умеет проверять и скачивать само во вкладке **Профиль → Проверить обновления**.
 
 ### iOS (TrollStore / AltStore / SideStore)
-- **TrollStore**: установите [`DnevnikPlus-iOS-unsigned.ipa`](https://github.com/Gamardal/dnevnik/releases/latest/download/DnevnikPlus-iOS-unsigned.ipa) напрямую.
+- **TrollStore**: установите [`DnevnikPlus-iOS-unsigned.ipa`](https://github.com/Gamardal/dnevnik/releases/latest/download/DnevnikPlus-iOS-unsigned.ipa) напрямую. *(Примечание: виджеты на iOS временно не работают с TrollStore.)*
 - **AltStore / SideStore**: добавьте источник обновлений в приложение:
   ```text
   https://raw.githubusercontent.com/Gamardal/dnevnik/main/altstore-source.json
