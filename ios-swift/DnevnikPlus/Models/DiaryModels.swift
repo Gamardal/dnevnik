@@ -49,6 +49,7 @@ struct Grade: Identifiable, Codable {
     let weightLabel: String
     let teacher: String?
     let comment: String?
+    var lessonId: String? = nil
 }
 
 struct SubjectSummary: Identifiable {

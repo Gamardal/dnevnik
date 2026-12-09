@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import ru.dnevnikplus.app.data.DiaryCache
 import ru.dnevnikplus.app.data.DnevnikRuRepository
 import ru.dnevnikplus.app.data.SessionStorage
 import ru.dnevnikplus.app.notifyNewGradesAndroid
@@ -24,12 +25,17 @@ class GradeSyncWorker(
         if (session.isDemo) return Result.success()
 
         val result = DnevnikRuRepository.fetchLive(session)
-        if (SessionStorage.load(applicationContext) != session) return Result.success()
+        val currentSession = SessionStorage.load(applicationContext)
+        if (currentSession == null || currentSession.isDemo || currentSession.accessToken != session.accessToken) {
+            return Result.success()
+        }
         if (result.snapshot.grades.isNotEmpty() || result.snapshot.schedule.isNotEmpty()) {
-            ru.dnevnikplus.app.data.DiaryCache.save(applicationContext, result.snapshot)
-            notifyNewGradesAndroid(applicationContext, result.snapshot.grades)
-            syncWidgetAndroid(applicationContext, result.snapshot)
-            TomorrowScheduleNotification.showIfDue(applicationContext, result.snapshot.schedule)
+            val mergedHw = DiaryCache.applyCompletedHomework(applicationContext, result.snapshot.homework)
+            val finalSnapshot = result.snapshot.copy(homework = mergedHw)
+            DiaryCache.save(applicationContext, finalSnapshot)
+            notifyNewGradesAndroid(applicationContext, finalSnapshot.grades)
+            syncWidgetAndroid(applicationContext, finalSnapshot)
+            TomorrowScheduleNotification.showIfDue(applicationContext, finalSnapshot.schedule)
         }
         return Result.success()
     }
@@ -49,6 +55,10 @@ class GradeSyncWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 request,
             )
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         }
     }
 }

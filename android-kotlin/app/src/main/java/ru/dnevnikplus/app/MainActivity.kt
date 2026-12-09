@@ -71,6 +71,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        ru.dnevnikplus.app.data.AppUpdater.resumePendingInstallIfPermitted(this)
+    }
 }
 
 private enum class MainTab(val label: String) {
@@ -132,13 +137,16 @@ private fun DnevnikPlusRoot() {
                 homework = demo.homework
             } else {
                 val res = DnevnikRuRepository.fetchLive(activeSession)
-                val hasFreshData = res.snapshot.schedule.isNotEmpty() || res.snapshot.grades.isNotEmpty()
+                val mergedHw = ru.dnevnikplus.app.data.DiaryCache.applyCompletedHomework(context, res.snapshot.homework)
+                val freshSnapshot = res.snapshot.copy(homework = mergedHw)
+                val hasFreshData = freshSnapshot.schedule.isNotEmpty() || freshSnapshot.grades.isNotEmpty()
                 if (hasFreshData) {
-                    snapshot = res.snapshot
-                    homework = res.snapshot.homework
-                    ru.dnevnikplus.app.data.DiaryCache.save(context, res.snapshot)
-                    notifyNewGradesAndroid(context, res.snapshot.grades)
-                    syncWidgetAndroid(context, res.snapshot)
+                    snapshot = freshSnapshot
+                    homework = mergedHw
+                    ru.dnevnikplus.app.data.DiaryCache.save(context, freshSnapshot)
+                    notifyNewGradesAndroid(context, freshSnapshot.grades)
+                    syncWidgetAndroid(context, freshSnapshot)
+                    ru.dnevnikplus.app.worker.TomorrowScheduleNotification.showIfDue(context, freshSnapshot.schedule)
                 }
                 loadError = res.errorMessage
                 if (!res.studentName.isNullOrBlank()) {
@@ -161,9 +169,11 @@ private fun DnevnikPlusRoot() {
         if (!active.isDemo) {
             ru.dnevnikplus.app.data.DiaryCache.load(context)?.let { cached ->
                 if (snapshot.schedule.isEmpty() && cached.schedule.isNotEmpty()) {
-                    snapshot = cached
-                    homework = cached.homework
-                    syncWidgetAndroid(context, cached)
+                    val mergedHw = ru.dnevnikplus.app.data.DiaryCache.applyCompletedHomework(context, cached.homework)
+                    val mergedCached = cached.copy(homework = mergedHw)
+                    snapshot = mergedCached
+                    homework = mergedHw
+                    syncWidgetAndroid(context, mergedCached)
                 }
             }
             GradeSyncWorker.schedule(context)
@@ -321,8 +331,21 @@ private fun DnevnikPlusRoot() {
                                     session = activeSession,
                                     homework = homework,
                                     onToggleCompleted = { hwId ->
-                                        homework = homework.map {
-                                            if (it.id == hwId) it.copy(isCompleted = !it.isCompleted) else it
+                                        val updated = homework.map {
+                                            if (it.id == hwId) {
+                                                val next = !it.isCompleted
+                                                if (!activeSession.isDemo) {
+                                                    ru.dnevnikplus.app.data.DiaryCache.setHomeworkCompleted(context, hwId, next)
+                                                }
+                                                it.copy(isCompleted = next)
+                                            } else {
+                                                it
+                                            }
+                                        }
+                                        homework = updated
+                                        snapshot = snapshot.copy(homework = updated)
+                                        if (!activeSession.isDemo) {
+                                            ru.dnevnikplus.app.data.DiaryCache.save(context, snapshot)
                                         }
                                     },
                                 )
@@ -330,6 +353,9 @@ private fun DnevnikPlusRoot() {
                                     session = activeSession,
                                     onLogout = {
                                         SessionStorage.clear(context)
+                                        GradeSyncWorker.cancel(context)
+                                        ru.dnevnikplus.app.data.DiaryCache.clearAll(context)
+                                        DiaryWidgetProvider.clearAndRefresh(context)
                                         ru.dnevnikplus.app.worker.TomorrowScheduleNotification.cancel(context)
                                         session = null
                                         snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList())

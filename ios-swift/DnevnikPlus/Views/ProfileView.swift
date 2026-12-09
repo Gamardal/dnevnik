@@ -56,6 +56,18 @@ struct ProfileView: View {
                     }
                 }
 
+                if store.session?.isDemo != true {
+                    Section("Уведомления") {
+                        Toggle(
+                            "Расписание на завтра (в 20:00)",
+                            isOn: Binding(
+                                get: { store.tomorrowReminderEnabled },
+                                set: { store.setTomorrowReminderEnabled($0) }
+                            )
+                        )
+                    }
+                }
+
                 Section("Обновления (TrollStore / AltStore / SideStore)") {
                     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.9"
                     LabeledContent("Версия", value: "v\(version)")

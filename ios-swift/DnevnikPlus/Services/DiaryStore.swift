@@ -18,13 +18,18 @@ final class DiaryStore: ObservableObject {
     @Published var loadError: String?
     @Published var availableUpdateVersion: String?
     @Published var availableUpdateIpaUrl: URL?
+    @Published var tomorrowReminderEnabled: Bool
 
     private var cachedPersonId: String = ""
     private var cachedSchoolId: String = ""
     private let sessionKey = "dnevnikplus.session.v1"
     private let knownGradesKey = "dnevnikplus.knownGradeIds.v1"
+    private let completedHwKey = "dnevnikplus.completedHwIds.v1"
+    private let tomorrowReminderKey = "dnevnikplus.tomorrowReminderEnabled.v1"
+    private let lastTomorrowNotifDateKey = "dnevnikplus.lastTomorrowNotifDate.v1"
 
     init() {
+        self.tomorrowReminderEnabled = UserDefaults.standard.object(forKey: "dnevnikplus.tomorrowReminderEnabled.v1") as? Bool ?? true
         requestNotificationPermission()
         if let data = UserDefaults.standard.data(forKey: sessionKey),
            let saved = try? JSONDecoder().decode(AuthSession.self, from: data) {
@@ -61,13 +66,35 @@ final class DiaryStore: ObservableObject {
         if !snap.schedule.isEmpty || !snap.grades.isEmpty {
             self.schedule = snap.schedule
             self.grades = snap.grades
-            self.homework = snap.homework
+            self.homework = applyCompletedHomework(snap.homework)
             self.allSubjects = snap.allSubjects
             syncWidgetData()
         }
     }
 
     func checkForUpdates() async {
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+
+        if let pageUrl = URL(string: "https://github.com/Gamardal/dnevnik/releases/latest") {
+            var pageReq = URLRequest(url: pageUrl)
+            pageReq.httpMethod = "HEAD"
+            pageReq.timeoutInterval = 10
+            pageReq.setValue("DnevnikPlus-iOS", forHTTPHeaderField: "User-Agent")
+            if let (_, resp) = try? await URLSession.shared.data(for: pageReq),
+               let finalStr = (resp as? HTTPURLResponse)?.url?.absoluteString,
+               let range = finalStr.range(of: "/releases/tag/([^/?#]+)", options: .regularExpression) {
+                let tag = String(finalStr[range]).replacingOccurrences(of: "/releases/tag/", with: "")
+                if !tag.isEmpty {
+                    guard isNewerVersion(remote: tag, local: current) else { return }
+                    if let dlUrl = URL(string: "https://github.com/Gamardal/dnevnik/releases/download/\(tag)/DnevnikPlus-iOS-unsigned.ipa") {
+                        self.availableUpdateVersion = tag
+                        self.availableUpdateIpaUrl = dlUrl
+                    }
+                    return
+                }
+            }
+        }
+
         guard let url = URL(string: "https://api.github.com/repos/Gamardal/dnevnik/releases/latest") else { return }
         var req = URLRequest(url: url)
         req.timeoutInterval = 10
@@ -78,7 +105,6 @@ final class DiaryStore: ObservableObject {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String else { return }
 
-        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         guard isNewerVersion(remote: tag, local: current) else { return }
 
         let assets = json["assets"] as? [[String: Any]] ?? []
@@ -131,6 +157,23 @@ final class DiaryStore: ObservableObject {
 
     func logout() {
         UserDefaults.standard.removeObject(forKey: sessionKey)
+        UserDefaults.standard.removeObject(forKey: knownGradesKey)
+        UserDefaults.standard.removeObject(forKey: completedHwKey)
+        UserDefaults.standard.removeObject(forKey: lastTomorrowNotifDateKey)
+        try? FileManager.default.removeItem(at: cacheFileURL)
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+
+        let suiteName = "group.ru.dnevnikplus.app"
+        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
+            try? FileManager.default.removeItem(at: containerURL.appendingPathComponent("widget_snapshot.json"))
+        }
+        let defaults = UserDefaults(suiteName: suiteName)
+        ["widget.payload.json", "widget.dayTitle", "widget.nextSubject", "widget.nextTime", "widget.lessonsCount", "widget.weightedAvg"].forEach {
+            defaults?.removeObject(forKey: $0)
+        }
+        clearWidgetKeychain()
+        WidgetCenter.shared.reloadAllTimelines()
+
         session = nil
         schedule = []
         grades = []
@@ -150,10 +193,44 @@ final class DiaryStore: ObservableObject {
     }
 
     func toggleHomeworkCompleted(id: String) {
+        var newDoneState = false
         homework = homework.map { item in
             guard item.id == id else { return item }
             var copy = item
             copy.isCompleted.toggle()
+            newDoneState = copy.isCompleted
+            return copy
+        }
+        if session?.isDemo != true {
+            var doneIds = Set(UserDefaults.standard.stringArray(forKey: completedHwKey) ?? [])
+            if newDoneState {
+                doneIds.insert(id)
+            } else {
+                doneIds.remove(id)
+            }
+            UserDefaults.standard.set(Array(doneIds), forKey: completedHwKey)
+            saveCachedSnapshot()
+        }
+    }
+
+    func setTomorrowReminderEnabled(_ enabled: Bool) {
+        tomorrowReminderEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: tomorrowReminderKey)
+        if enabled {
+            scheduleTomorrowReminderNotification()
+        } else {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["tomorrow_schedule"])
+        }
+    }
+
+    private func applyCompletedHomework(_ items: [HomeworkItem]) -> [HomeworkItem] {
+        guard session?.isDemo != true else { return items }
+        let doneIds = Set(UserDefaults.standard.stringArray(forKey: completedHwKey) ?? [])
+        guard !doneIds.isEmpty else { return items }
+        return items.map { item in
+            guard doneIds.contains(item.id), !item.isCompleted else { return item }
+            var copy = item
+            copy.isCompleted = true
             return copy
         }
     }
@@ -171,7 +248,9 @@ final class DiaryStore: ObservableObject {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let safeName = attachment.name.replacingOccurrences(of: "/", with: "_")
-        let destURL = folder.appendingPathComponent(safeName)
+        let idPrefix = attachment.id.replacingOccurrences(of: "[^a-zA-Z0-9_-]", with: "", options: .regularExpression)
+        let uniqueName = idPrefix.isEmpty ? safeName : "\(String(idPrefix.prefix(24)))_\(safeName)"
+        let destURL = folder.appendingPathComponent(uniqueName)
 
         if attachment.url.hasPrefix("demo://") {
             let content = "Файл задания: \(attachment.name)\nСкачано в приложении Дневник+ (iOS)"
@@ -360,16 +439,25 @@ final class DiaryStore: ObservableObject {
         async let hwReq: Data? = schoolId.isEmpty
             ? nil
             : (try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/school/\(schoolId)/homeworks?startDate=\(semStart)&endDate=\(semEnd)", token: token))
-        async let ttReq = try? apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/timetables", token: token)
+        async let groupTtReq: Data? = try? apiGet("https://api.dnevnik.ru/v2/edu-groups/\(groupId)/timetables", token: token)
+        async let schoolTtReq: Data? = schoolId.isEmpty
+            ? nil
+            : (try? await apiGet("https://api.dnevnik.ru/v2/schools/\(schoolId)/timetables", token: token))
 
         let lessonsData = try? await lessonsReq
         let marksData = try? await marksReq
         let hwData = await hwReq
-        let ttData = await ttReq
+        let groupTtData = await groupTtReq
+        let schoolTtData = await schoolTtReq
 
         let lessonsArr = (lessonsData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
         let marksArr = (marksData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
-        let bellMap = parseTimetable(ttData)
+        var bellMap = parseTimetable(schoolTtData)
+        for (weekday, dayMap) in parseTimetable(groupTtData) {
+            for (num, bell) in dayMap {
+                bellMap[weekday, default: [:]][num] = bell
+            }
+        }
 
         var lessonSubjectById: [String: String] = [:]
         var lessonTopicById: [String: String] = [:]
@@ -523,7 +611,7 @@ final class DiaryStore: ObservableObject {
         }
 
         self.grades = parsedGrades
-        self.homework = parsedHomework
+        self.homework = applyCompletedHomework(parsedHomework)
         self.schedule = parsedSchedule
         saveCachedSnapshot()
         notifyAboutNewGrades(parsedGrades)
@@ -658,6 +746,69 @@ final class DiaryStore: ObservableObject {
         defaults?.set(targetDay?.lessons.count ?? 0, forKey: "widget.lessonsCount")
         defaults?.set(avgStr, forKey: "widget.weightedAvg")
         WidgetCenter.shared.reloadAllTimelines()
+        scheduleTomorrowReminderNotification()
+    }
+
+    private func clearWidgetKeychain() {
+        for group in ["TROLLTROLL.ru.dnevnikplus.shared", "TROLLTROLL.*", nil] as [String?] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "ru.dnevnikplus.widget",
+                kSecAttrAccount as String: "snapshot",
+            ]
+            if let group {
+                query[kSecAttrAccessGroup as String] = group
+            }
+            SecItemDelete(query as CFDictionary)
+        }
+    }
+
+    private func scheduleTomorrowReminderNotification() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["tomorrow_schedule"])
+        guard session?.isDemo != true, tomorrowReminderEnabled else { return }
+
+        let now = Date()
+        let cal = Calendar.current
+        guard let tomorrow = cal.date(byAdding: .day, value: 1, to: now) else { return }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let tomorrowStr = fmt.string(from: tomorrow)
+
+        guard let day = schedule.first(where: { $0.date == tomorrowStr }), !day.lessons.isEmpty else { return }
+
+        let lines = day.lessons.map { l -> String in
+            let start = Self.clockTimes(l.startTime).first
+            let room = (l.room.isEmpty || l.room == "—") ? nil : l.room
+            return [start, l.subject, room].compactMap { $0 }.joined(separator: " · ")
+        }.joined(separator: "\n")
+
+        let content = UNMutableNotificationContent()
+        content.title = "Расписание на завтра"
+        content.body = lines
+        content.sound = .default
+
+        let hour = cal.component(.hour, from: now)
+        if hour >= 20 {
+            guard UserDefaults.standard.string(forKey: lastTomorrowNotifDateKey) != tomorrowStr else { return }
+            UserDefaults.standard.set(tomorrowStr, forKey: lastTomorrowNotifDateKey)
+            let req = UNNotificationRequest(
+                identifier: "tomorrow_schedule",
+                content: content,
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+            )
+            center.add(req)
+        } else {
+            var comps = cal.dateComponents([.year, .month, .day], from: now)
+            comps.hour = 20
+            comps.minute = 0
+            let req = UNNotificationRequest(
+                identifier: "tomorrow_schedule",
+                content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            )
+            center.add(req)
+        }
     }
 
     private func saveWidgetPayloadToKeychain(_ data: Data) {
@@ -711,17 +862,25 @@ final class DiaryStore: ObservableObject {
     }
 
     private func parseTimetable(_ data: Data?) -> [String: [Int: BellTime]] {
-        guard let data,
-              let table = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = table["Items"] as? [[String: Any]] else { return [:] }
+        guard let data, let parsed = try? JSONSerialization.jsonObject(with: data) else { return [:] }
+        let items: [[String: Any]]
+        if let table = parsed as? [String: Any], let arr = table["Items"] as? [[String: Any]] {
+            items = arr
+        } else if let tables = parsed as? [[String: Any]] {
+            items = tables.flatMap { $0["Items"] as? [[String: Any]] ?? [] }
+        } else {
+            return [:]
+        }
+        let allWeekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
         var times: [String: [Int: BellTime]] = [:]
         for item in items {
             guard (item["Type"] as? String ?? "Lesson") == "Lesson",
                   let number = item["LessonNumber"] as? Int, number >= 0,
-                  let days = item["DaysOfWeek"] as? [String],
                   let start = Self.clockTimes(item["Start"] as? String ?? "").first else { continue }
             let end = Self.clockTimes(item["Finish"] as? String ?? "").first ?? ""
-            for weekday in days.map({ $0.lowercased() }) {
+            let rawDays = (item["DaysOfWeek"] as? [String] ?? []).map { $0.lowercased() }.filter { !$0.isEmpty }
+            let targetWeekdays = rawDays.isEmpty ? allWeekdays : rawDays
+            for weekday in targetWeekdays {
                 if times[weekday]?[number] == nil {
                     times[weekday, default: [:]][number] = BellTime(start: start, end: end)
                 }
@@ -788,7 +947,8 @@ final class DiaryStore: ObservableObject {
                 weight: weight,
                 weightLabel: weightLabel,
                 teacher: nil,
-                comment: (obj["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                comment: (obj["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                lessonId: lid.isEmpty ? nil : lid
             )
         }
     }
@@ -1084,12 +1244,13 @@ final class DiaryStore: ObservableObject {
         return result
     }
 
-    private static let lessonClockPattern = try! NSRegularExpression(
+    private static let lessonClockPattern = try? NSRegularExpression(
         pattern: "(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"
     )
 
     private static func clockTimes(_ value: String) -> [String] {
-        lessonClockPattern.matches(in: value, range: NSRange(value.startIndex..., in: value))
+        guard let regex = lessonClockPattern else { return [] }
+        return regex.matches(in: value, range: NSRange(value.startIndex..., in: value))
             .compactMap { match in
                 guard let range = Range(match.range, in: value) else { return nil }
                 let time = String(value[range])
@@ -1127,8 +1288,9 @@ final class DiaryStore: ObservableObject {
             let startTime = bell?.start ?? times.first ?? "Урок \(displayNum)"
             let endTime = bell?.end ?? times.dropFirst().first ?? ""
 
+            let lessonId = (obj["id_str"] as? String) ?? (obj["id"] as? NSNumber)?.stringValue ?? "l-\(idx)"
             let lesson = Lesson(
-                id: (obj["id_str"] as? String) ?? "l-\(idx)",
+                id: lessonId,
                 number: displayNum,
                 startTime: startTime,
                 endTime: endTime,
@@ -1138,7 +1300,13 @@ final class DiaryStore: ObservableObject {
                 topic: (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 homeworkSummary: hwText,
                 hasAttachments: hasFiles,
-                grades: grades.filter { $0.date == date && $0.subject == subject }
+                grades: grades.filter { g in
+                    if let gLid = g.lessonId, !gLid.isEmpty {
+                        return gLid == lessonId
+                    } else {
+                        return g.date == date && g.subject == subject
+                    }
+                }
             )
             byDate[date] = (byDate[date] ?? []) + [lesson]
         }

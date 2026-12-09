@@ -46,6 +46,7 @@ data class Grade(
     val weightLabel: String,
     val teacher: String? = null,
     val comment: String? = null,
+    val lessonId: String? = null,
 )
 
 data class SubjectSummary(

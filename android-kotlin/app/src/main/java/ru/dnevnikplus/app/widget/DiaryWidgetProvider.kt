@@ -4,31 +4,51 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.util.TypedValue
+import android.view.View
 import android.widget.RemoteViews
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import org.json.JSONObject
 import ru.dnevnikplus.app.MainActivity
 import ru.dnevnikplus.app.R
+import ru.dnevnikplus.app.worker.GradeSyncWorker
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class DiaryWidgetProvider : AppWidgetProvider() {
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            intent.action == Intent.ACTION_BOOT_COMPLETED
-        ) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(
-                android.content.ComponentName(context, DiaryWidgetProvider::class.java),
-            )
-            if (ids.isNotEmpty()) {
-                onUpdate(context, manager, ids)
+        when (intent.action) {
+            ACTION_WIDGET_REFRESH -> {
+                refreshAllWidgets(context)
+                val req = OneTimeWorkRequestBuilder<GradeSyncWorker>()
+                    .setConstraints(
+                        Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+                    )
+                    .build()
+                WorkManager.getInstance(context)
+                    .enqueueUniqueWork("dnevnik_widget_manual_sync", ExistingWorkPolicy.REPLACE, req)
+            }
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_CONFIGURATION_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED -> {
+                refreshAllWidgets(context)
             }
         }
     }
@@ -38,39 +58,125 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        val prefs = context.getSharedPreferences("dnevnik_widget", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val payloadRaw = prefs.getString("payload_json", null)
         val computed = computeDisplayState(payloadRaw, prefs)
 
         for (appWidgetId in appWidgetIds) {
+            val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
+            val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+            val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+            val effectiveHeightDp = when {
+                maxOf(minH, maxH) > 0 -> maxOf(minH, maxH)
+                else -> 165
+            }
+            val compact = effectiveHeightDp < 150
+            val maxRows = if (effectiveHeightDp < 145) {
+                0
+            } else {
+                ((effectiveHeightDp - 125) / 20).coerceIn(0, 8)
+            }
+
             val views = RemoteViews(context.packageName, R.layout.widget_diary)
-            val height = appWidgetManager.getAppWidgetOptions(appWidgetId)
-                .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-            val tall = height >= 160
-            views.setTextViewTextSize(R.id.widget_subject, TypedValue.COMPLEX_UNIT_SP, if (tall) 17f else 14f)
-            views.setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, if (tall) 13f else 11f)
+            views.setTextViewTextSize(R.id.widget_subject, TypedValue.COMPLEX_UNIT_DIP, if (compact) 13.5f else 15f)
+            views.setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_DIP, if (compact) 10.5f else 11.5f)
+            views.setTextViewText(R.id.widget_status_badge, computed.statusBadge)
             views.setTextViewText(R.id.widget_day, computed.dayTitle)
-            views.setTextViewText(R.id.widget_avg, "Ср. ${computed.avg}")
+            views.setTextViewText(R.id.widget_avg, "★ ${computed.avg}")
+            views.setTextViewText(R.id.widget_hero_meta, computed.heroMeta)
             views.setTextViewText(R.id.widget_subject, computed.nextSubject)
-            views.setTextViewText(R.id.widget_time, computed.nextTime)
+
+            if (computed.heroRoom.isBlank()) {
+                views.setViewVisibility(R.id.widget_hero_room, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.widget_hero_room, View.VISIBLE)
+                views.setTextViewText(R.id.widget_hero_room, "каб. ${computed.heroRoom}")
+            }
+
+            if (computed.nextTime.isBlank()) {
+                views.setViewVisibility(R.id.widget_time, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.widget_time, View.VISIBLE)
+                views.setTextViewText(R.id.widget_time, computed.nextTime)
+            }
+
             views.removeAllViews(R.id.widget_schedule_list)
-            if (computed.scheduleLines.isNotBlank()) {
-                computed.scheduleLines.lineSequence().forEach { line ->
+            val upcoming = computed.upcomingLessons
+            if (maxRows == 0 || upcoming.isEmpty()) {
+                views.setViewVisibility(R.id.widget_schedule_list, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.widget_schedule_list, View.VISIBLE)
+                val rowsToRender: List<WidgetRowDisplay> = when {
+                    upcoming.size <= maxRows -> upcoming.map { l ->
+                        WidgetRowDisplay(
+                            time = parseClockTime(l.startTime)?.let { it.format(CLOCK_FMT) }
+                                ?: "${l.number} ур.",
+                            subject = l.subject,
+                            room = cleanRoom(l.room),
+                        )
+                    }
+                    maxRows == 1 -> listOf(
+                        WidgetRowDisplay(
+                            time = "•••",
+                            subject = "+ ещё ${upcoming.size} ур.",
+                            room = "",
+                        ),
+                    )
+                    else -> {
+                        val visibleCount = maxRows - 1
+                        val head = upcoming.take(visibleCount).map { l ->
+                            WidgetRowDisplay(
+                                time = parseClockTime(l.startTime)?.let { it.format(CLOCK_FMT) }
+                                    ?: "${l.number} ур.",
+                                subject = l.subject,
+                                room = cleanRoom(l.room),
+                            )
+                        }
+                        val tailCount = upcoming.size - visibleCount
+                        head + WidgetRowDisplay(
+                            time = "•••",
+                            subject = "+ ещё $tailCount ур.",
+                            room = "",
+                        )
+                    }
+                }
+                for (item in rowsToRender) {
                     val row = RemoteViews(context.packageName, R.layout.widget_schedule_row)
-                    row.setTextViewText(R.id.widget_row_text, line)
-                    row.setTextViewTextSize(R.id.widget_row_text, TypedValue.COMPLEX_UNIT_SP, if (tall) 14f else 11f)
+                    row.setTextViewText(R.id.widget_row_time, item.time)
+                    row.setTextViewText(R.id.widget_row_subject, item.subject)
+                    row.setTextViewTextSize(R.id.widget_row_time, TypedValue.COMPLEX_UNIT_DIP, 10.5f)
+                    row.setTextViewTextSize(R.id.widget_row_subject, TypedValue.COMPLEX_UNIT_DIP, 11.5f)
+                    if (item.room.isBlank()) {
+                        row.setViewVisibility(R.id.widget_row_room, View.GONE)
+                    } else {
+                        row.setViewVisibility(R.id.widget_row_room, View.VISIBLE)
+                        row.setTextViewText(R.id.widget_row_room, item.room)
+                        row.setTextViewTextSize(R.id.widget_row_room, TypedValue.COMPLEX_UNIT_DIP, 9.5f)
+                    }
                     views.addView(R.id.widget_schedule_list, row)
                 }
             }
 
-            val intent = Intent(context, MainActivity::class.java)
-            val pendingIntent = PendingIntent.getActivity(
+            val openIntent = Intent(context, MainActivity::class.java)
+            val openPi = PendingIntent.getActivity(
                 context,
                 0,
-                intent,
+                openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_root, openPi)
+
+            val refreshIntent = Intent(context, DiaryWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_REFRESH
+            }
+            val refreshPi = PendingIntent.getBroadcast(
+                context,
+                1002,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            views.setOnClickPendingIntent(R.id.widget_refresh, refreshPi)
+
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
 
@@ -83,7 +189,7 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetId: Int,
-        newOptions: android.os.Bundle?,
+        newOptions: Bundle?,
     ) {
         onUpdate(context, appWidgetManager, intArrayOf(appWidgetId))
     }
@@ -102,12 +208,21 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         val lessons: List<WidgetLesson>,
     )
 
+    private data class WidgetRowDisplay(
+        val time: String,
+        val subject: String,
+        val room: String,
+    )
+
     private data class ComputedState(
+        val statusBadge: String,
         val dayTitle: String,
         val avg: String,
+        val heroMeta: String,
         val nextSubject: String,
         val nextTime: String,
-        val scheduleLines: String,
+        val heroRoom: String,
+        val upcomingLessons: List<WidgetLesson>,
         val nextRefreshMillis: Long?,
     )
 
@@ -117,21 +232,27 @@ class DiaryWidgetProvider : AppWidgetProvider() {
     ): ComputedState {
         if (payloadRaw.isNullOrBlank()) {
             return ComputedState(
+                statusBadge = "ДНЕВНИК+",
                 dayTitle = prefs.getString("dayTitle", "Дневник+") ?: "Дневник+",
                 avg = prefs.getString("avg", "—") ?: "—",
-                nextSubject = prefs.getString("nextSubject", "Откройте приложение") ?: "Откройте приложение",
+                heroMeta = "НЕТ ДАННЫХ",
+                nextSubject = prefs.getString("nextSubject", "Войдите в аккаунт") ?: "Войдите в аккаунт",
                 nextTime = prefs.getString("nextTime", "") ?: "",
-                scheduleLines = "",
+                heroRoom = "",
+                upcomingLessons = emptyList(),
                 nextRefreshMillis = null,
             )
         }
 
         val root = runCatching { JSONObject(payloadRaw) }.getOrNull() ?: return ComputedState(
+            statusBadge = "ДНЕВНИК+",
             dayTitle = "Дневник+",
             avg = "—",
+            heroMeta = "ОШИБКА КЭША",
             nextSubject = "Откройте приложение",
             nextTime = "",
-            scheduleLines = "",
+            heroRoom = "",
+            upcomingLessons = emptyList(),
             nextRefreshMillis = null,
         )
 
@@ -162,61 +283,97 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         }
 
         if (days.isEmpty()) {
-            return ComputedState("Дневник+", avg, "Нет уроков", "", "", null)
+            return ComputedState("ДНЕВНИК+", "Расписание", avg, "НЕТ УРОКОВ", "Уроки не найдены", "", "", emptyList(), null)
         }
 
-        val today = LocalDate.now().toString()
-        val nowTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+        val todayDate = LocalDate.now()
+        val today = todayDate.toString()
+        val nowTime = LocalTime.now()
         val todayDay = days.firstOrNull { it.date == today }
         val nextSchoolDay = days.firstOrNull { it.date > today }
 
-        val todayRemaining = todayDay?.lessons?.filter {
-            val end = it.endTime.ifBlank { it.startTime.ifBlank { "23:59" } }
-            end > nowTime
+        val todayRemaining = todayDay?.lessons?.filter { l ->
+            val endClock = parseClockTime(l.endTime) ?: parseClockTime(l.startTime)
+            if (endClock != null) {
+                endClock.isAfter(nowTime)
+            } else {
+                nowTime.isBefore(LocalTime.of(16, 0))
+            }
         }.orEmpty()
 
         val useToday = todayDay != null && todayRemaining.isNotEmpty()
         val targetDay = if (useToday) todayDay!! else (nextSchoolDay ?: days.last())
         val displayLessons = if (useToday) todayRemaining else targetDay.lessons
-        val headerDay = runCatching {
-            LocalDate.parse(targetDay.date).format(
-                DateTimeFormatter.ofPattern("EE dd.MM", java.util.Locale.forLanguageTag("ru")),
-            )
-        }.getOrDefault(targetDay.dayTitle)
+        val targetDate = runCatching { LocalDate.parse(targetDay.date) }.getOrNull()
 
-        val first = displayLessons.firstOrNull()
-        val nextSubject = first?.subject ?: "Нет уроков"
-        val timeRange = listOf(first?.startTime.orEmpty(), first?.endTime.orEmpty())
-            .filter { it.isNotBlank() }
-            .joinToString(" – ")
-        val roomSuffix = first?.room?.takeIf { it.isNotBlank() && it != "—" }?.let { " • $it" }.orEmpty()
-        val nextTime = "$timeRange$roomSuffix"
-
-        val scheduleLines = displayLessons.drop(1).joinToString("\n") { l ->
-            val t = l.startTime.ifBlank { "${l.number} ур." }
-            "$t  ·  ${l.subject}"
+        val statusBadge = when {
+            useToday -> "СЕГОДНЯ"
+            targetDate == todayDate.plusDays(1) -> "ЗАВТРА"
+            else -> "ДАЛЕЕ"
         }
 
+        val formattedDay = targetDate?.format(
+            DateTimeFormatter.ofPattern("EE, d MMM", Locale.forLanguageTag("ru")),
+        )?.replace(".", "") ?: targetDay.dayTitle
+        val dayTitle = "$formattedDay · ${targetDay.lessons.size} ур."
+
+        val first = displayLessons.firstOrNull()
+        val firstStartClock = first?.let { parseClockTime(it.startTime) }
+        val firstEndClock = first?.let { parseClockTime(it.endTime) }
+        val isCurrentLesson = useToday &&
+            firstStartClock != null &&
+            firstEndClock != null &&
+            !nowTime.isBefore(firstStartClock) &&
+            nowTime.isBefore(firstEndClock)
+
+        val heroMeta = if (first != null) {
+            val stateWord = when {
+                isCurrentLesson -> "СЕЙЧАС"
+                useToday -> "ДАЛЕЕ"
+                else -> "ПЕРВЫЙ"
+            }
+            "${first.number} УР. · $stateWord"
+        } else {
+            "РАСПИСАНИЕ"
+        }
+
+        val nextSubject = first?.subject ?: "Нет уроков"
+        val timeRange = listOf(
+            firstStartClock?.format(CLOCK_FMT) ?: first?.startTime?.takeIf { parseClockTime(it) != null }.orEmpty(),
+            firstEndClock?.format(CLOCK_FMT) ?: first?.endTime?.takeIf { parseClockTime(it) != null }.orEmpty(),
+        ).filter { it.isNotBlank() }.joinToString(" – ")
+        val heroRoom = first?.let { cleanRoom(it.room) }.orEmpty()
+        val upcomingLessons = displayLessons.drop(1)
+
         val refreshMillis = if (useToday && first != null) {
-            val endStr = first.endTime.ifBlank { first.startTime }
-            runCatching {
-                val endTime = LocalTime.parse(endStr, DateTimeFormatter.ofPattern("HH:mm"))
-                LocalDateTime.of(LocalDate.now(), endTime)
+            val triggerClock = firstEndClock ?: firstStartClock
+            triggerClock?.let { clock ->
+                LocalDateTime.of(todayDate, clock)
                     .plusSeconds(5)
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
                     .toEpochMilli()
-            }.getOrNull()
+            }
         } else {
             runCatching {
-                LocalDate.now().plusDays(1).atTime(0, 5)
+                todayDate.plusDays(1).atTime(0, 5)
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
                     .toEpochMilli()
             }.getOrNull()
         }
 
-        return ComputedState(headerDay, avg, nextSubject, nextTime, scheduleLines, refreshMillis)
+        return ComputedState(
+            statusBadge = statusBadge,
+            dayTitle = dayTitle,
+            avg = avg,
+            heroMeta = heroMeta,
+            nextSubject = nextSubject,
+            nextTime = timeRange,
+            heroRoom = heroRoom,
+            upcomingLessons = upcomingLessons,
+            nextRefreshMillis = refreshMillis,
+        )
     }
 
     private fun scheduleNextUpdate(context: Context, triggerAtMillis: Long, appWidgetIds: IntArray) {
@@ -233,6 +390,39 @@ class DiaryWidgetProvider : AppWidgetProvider() {
         )
         runCatching {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC, triggerAtMillis, pi)
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "dnevnik_widget"
+        private const val ACTION_WIDGET_REFRESH = "ru.dnevnikplus.app.ACTION_WIDGET_REFRESH"
+        private val CLOCK_REGEX = Regex("([01]?[0-9]|2[0-3]):([0-5][0-9])")
+        private val CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm")
+
+        fun parseClockTime(raw: String?): LocalTime? {
+            if (raw.isNullOrBlank()) return null
+            val match = CLOCK_REGEX.find(raw) ?: return null
+            val hour = match.groupValues[1].toIntOrNull() ?: return null
+            val minute = match.groupValues[2].toIntOrNull() ?: return null
+            return runCatching { LocalTime.of(hour, minute) }.getOrNull()
+        }
+
+        private fun cleanRoom(raw: String?): String {
+            val cleaned = raw?.trim().orEmpty()
+            return if (cleaned.isBlank() || cleaned == "—" || cleaned == "-") "" else cleaned
+        }
+
+        fun refreshAllWidgets(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, DiaryWidgetProvider::class.java))
+            if (ids.isNotEmpty()) {
+                DiaryWidgetProvider().onUpdate(context, manager, ids)
+            }
+        }
+
+        fun clearAndRefresh(context: Context) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            refreshAllWidgets(context)
         }
     }
 }

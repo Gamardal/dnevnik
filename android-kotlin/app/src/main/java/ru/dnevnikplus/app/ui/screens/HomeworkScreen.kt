@@ -369,13 +369,18 @@ internal suspend fun downloadAttachmentFile(
     runCatching {
         val dir = File(context.filesDir, "diary_downloads").apply { mkdirs() }
         val safeName = attachment.name.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9._-]"), "_")
-        val outFile = File(dir, safeName)
+        val idPrefix = attachment.id.replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+        val uniqueName = if (idPrefix.isNotBlank()) "${idPrefix}_$safeName" else safeName
+        val outFile = File(dir, uniqueName)
 
         if (attachment.url.startsWith("demo://")) {
             outFile.writeText("Файл задания: ${attachment.name}\nСкачано в приложении Дневник+ (Android)")
         } else {
             val conn = (URL(attachment.url).openConnection() as HttpURLConnection).apply {
-                session.accessToken?.let { setRequestProperty("Authorization", "Bearer $it") }
+                session.accessToken?.let {
+                    setRequestProperty("Access-Token", it)
+                    setRequestProperty("Authorization", "Bearer $it")
+                }
                 session.cookies?.let { setRequestProperty("Cookie", it) }
                 connectTimeout = 15_000
                 readTimeout = 30_000

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import ru.dnevnikplus.app.worker.TomorrowScheduleNotification
 import ru.dnevnikplus.app.data.AppUpdater
+import ru.dnevnikplus.app.data.UpdateCheckResult
 import ru.dnevnikplus.app.model.AuthSession
 import ru.dnevnikplus.app.ui.theme.BrandDanger
 import ru.dnevnikplus.app.ui.theme.BrandSuccess
@@ -173,15 +174,19 @@ fun ProfileScreen(
             onClick = {
                 scope.launch {
                     isCheckingUpdate = true
-                    val upd = AppUpdater.checkAndDownloadUpdate(ctx)
+                    val res = AppUpdater.checkAndDownloadUpdateResult(ctx)
                     isCheckingUpdate = false
-                    if (upd != null) {
-                        AppUpdater.installApk(ctx, upd.apkFile)
-                    } else {
-                        Toast.makeText(
+                    when (res) {
+                        is UpdateCheckResult.Available -> AppUpdater.installApk(ctx, res.info.apkFile)
+                        is UpdateCheckResult.UpToDate -> Toast.makeText(
                             ctx,
-                            "Установлена актуальная версия v${AppUpdater.currentVersionName(ctx)}",
+                            "Установлена актуальная версия v${res.currentVersion}",
                             Toast.LENGTH_SHORT,
+                        ).show()
+                        is UpdateCheckResult.Error -> Toast.makeText(
+                            ctx,
+                            res.message,
+                            Toast.LENGTH_LONG,
                         ).show()
                     }
                 }
@@ -205,6 +210,7 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -218,6 +224,11 @@ fun ProfileScreen(
                     Switch(checked = reminderEnabled, onCheckedChange = {
                         reminderEnabled = it
                         TomorrowScheduleNotification.setEnabled(ctx, it)
+                        if (it) {
+                            ru.dnevnikplus.app.data.DiaryCache.load(ctx)?.schedule?.let { cachedSchedule ->
+                                TomorrowScheduleNotification.showIfDue(ctx, cachedSchedule)
+                            }
+                        }
                     })
                 }
             }

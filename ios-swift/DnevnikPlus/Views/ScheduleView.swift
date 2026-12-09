@@ -15,6 +15,26 @@ struct ScheduleView: View {
         return fmt.string(from: Date())
     }
 
+    private func shortMonth(for iso: String) -> String {
+        let isoFmt = DateFormatter()
+        isoFmt.dateFormat = "yyyy-MM-dd"
+        guard let d = isoFmt.date(from: iso) else { return "" }
+        let mFmt = DateFormatter()
+        mFmt.locale = Locale(identifier: "ru_RU")
+        mFmt.dateFormat = "LLL"
+        return mFmt.string(from: d).replacingOccurrences(of: ".", with: "").lowercased()
+    }
+
+    private func fullDayTitle(for day: DaySchedule) -> String {
+        let isoFmt = DateFormatter()
+        isoFmt.dateFormat = "yyyy-MM-dd"
+        guard let d = isoFmt.date(from: day.date) else { return day.dayOfWeek }
+        let outFmt = DateFormatter()
+        outFmt.locale = Locale(identifier: "ru_RU")
+        outFmt.dateFormat = "EEEE, d MMMM"
+        return outFmt.string(from: d).capitalized
+    }
+
     private func selectTodayOrNearest() {
         guard !store.schedule.isEmpty else { return }
         let today = todayIso
@@ -64,18 +84,25 @@ struct ScheduleView: View {
                                     Button {
                                         selectedIndex = index
                                     } label: {
-                                        VStack(spacing: 2) {
+                                        let monthLabel = shortMonth(for: day.date)
+                                        VStack(spacing: 1) {
                                             Text(day.shortDay)
-                                                .font(.caption.bold())
+                                                .font(.caption2.bold())
                                                 .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
                                             Text(String(day.date.suffix(2)))
                                                 .font(.title3.bold())
                                                 .foregroundStyle(isSelected ? .white : .primary)
+                                            if !monthLabel.isEmpty {
+                                                Text(monthLabel)
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                                            }
                                             Circle()
                                                 .fill(hasGrades ? (isSelected ? Color.white : Color.green) : Color.clear)
                                                 .frame(width: 5, height: 5)
+                                                .padding(.top, 1)
                                         }
-                                        .frame(width: 56, height: 68)
+                                        .frame(width: 58, height: 74)
                                         .background(isSelected ? Color.blue : Color(.secondarySystemGroupedBackground))
                                         .clipShape(RoundedRectangle(cornerRadius: 16))
                                     }
@@ -119,7 +146,7 @@ struct ScheduleView: View {
 
                     if let day = activeDay {
                         HStack {
-                            Text(day.dayOfWeek)
+                            Text(fullDayTitle(for: day))
                                 .font(.headline)
                             Spacer()
                             Text("\(day.lessons.count) уроков")

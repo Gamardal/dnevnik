@@ -272,11 +272,21 @@ object DnevnikRuRepository {
             )
         }.getOrNull()
 
-        val ttRaw = runCatching {
+        val groupTtRaw = runCatching {
             httpGet("https://api.dnevnik.ru/v2/edu-groups/$groupId/timetables", "", token)
         }.getOrNull()
+        val schoolTtRaw = if (schoolId.isNotBlank()) {
+            runCatching {
+                httpGet("https://api.dnevnik.ru/v2/schools/$schoolId/timetables", "", token)
+            }.getOrNull()
+        } else {
+            null
+        }
 
-        val bellMap = parseTimetable(ttRaw)
+        val bellMap = buildMap {
+            putAll(parseTimetable(schoolTtRaw))
+            putAll(parseTimetable(groupTtRaw))
+        }
         val lessonSubjectById = mutableMapOf<String, String>()
         val lessonTopicById = mutableMapOf<String, String>()
         val workInfoById = mutableMapOf<String, Triple<String, String, String>>()
@@ -387,12 +397,22 @@ object DnevnikRuRepository {
                     val resolvedRoom = roomByLessonId[l.id]?.takeIf { it.isNotBlank() } ?: l.room
                     val resolvedHw = l.homeworkSummary?.takeIf { it.isNotBlank() }
                         ?: hwMatch?.text?.takeIf { it.isNotBlank() }
+                    val webTimes = webDiary.timesByLessonId[l.id]
+                    val resolvedStart = webTimes?.first?.takeIf { it.isNotBlank() } ?: l.startTime
+                    val resolvedEnd = webTimes?.second?.takeIf { it.isNotBlank() } ?: l.endTime
                     if (extra.isEmpty()) {
-                        l.copy(room = resolvedRoom, homeworkSummary = resolvedHw)
+                        l.copy(startTime = resolvedStart, endTime = resolvedEnd, room = resolvedRoom, homeworkSummary = resolvedHw)
                     } else {
                         val existingUrls = l.attachments.map { it.url }.toSet()
                         val merged = l.attachments + extra.distinctBy { it.url }.filter { it.url !in existingUrls }
-                        l.copy(room = resolvedRoom, homeworkSummary = resolvedHw, hasAttachments = true, attachments = merged)
+                        l.copy(
+                            startTime = resolvedStart,
+                            endTime = resolvedEnd,
+                            room = resolvedRoom,
+                            homeworkSummary = resolvedHw,
+                            hasAttachments = true,
+                            attachments = merged,
+                        )
                     }
                 },
             )
@@ -430,23 +450,49 @@ object DnevnikRuRepository {
         return today.minusDays(120).toString() to today.plusDays(14).toString()
     }
 
+    private val LESSON_CLOCK_REGEX = Regex("(?:[01]?[0-9]|2[0-3]):[0-5][0-9]")
+
+    private fun clockTimes(value: String?): List<String> {
+        if (value.isNullOrBlank()) return emptyList()
+        return LESSON_CLOCK_REGEX.findAll(value).map { m ->
+            val t = m.value
+            if (t.length == 4) "0$t" else t
+        }.toList()
+    }
+
     private fun parseTimetable(raw: String?): Map<Pair<DayOfWeek, Int>, Pair<String, String>> {
         if (raw.isNullOrBlank()) return emptyMap()
-        val items = runCatching { JSONObject(raw).optJSONArray("Items") }.getOrNull()
-            ?: return emptyMap()
+        val itemArrays = buildList {
+            runCatching { JSONObject(raw).optJSONArray("Items") }.getOrNull()?.let { add(it) }
+            runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
+                for (t in 0 until arr.length()) {
+                    arr.optJSONObject(t)?.optJSONArray("Items")?.let { add(it) }
+                }
+            }
+        }
+        if (itemArrays.isEmpty()) return emptyMap()
+
         val times = mutableMapOf<Pair<DayOfWeek, Int>, Pair<String, String>>()
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            if (item.optString("Type", "Lesson") != "Lesson") continue
-            val number = item.optInt("LessonNumber", -1)
-            if (number < 0) continue
-            val start = item.optString("Start").drop(11).take(5)
-            val end = item.optString("Finish").drop(11).take(5)
-            if (start.isBlank()) continue
-            val days = item.optJSONArray("DaysOfWeek") ?: continue
-            for (day in DayOfWeek.entries) {
-                if ((0 until days.length()).any { days.optString(it).equals(day.name, ignoreCase = true) }) {
-                    times.putIfAbsent(day to number, start to end)
+        for (items in itemArrays) {
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("Type", "Lesson") != "Lesson") continue
+                val number = item.optInt("LessonNumber", -1)
+                if (number < 0) continue
+                val start = clockTimes(item.optString("Start")).firstOrNull().orEmpty()
+                val end = clockTimes(item.optString("Finish")).firstOrNull().orEmpty()
+                if (start.isBlank()) continue
+                val days = item.optJSONArray("DaysOfWeek")
+                if (days == null || days.length() == 0) {
+                    for (day in DayOfWeek.entries) {
+                        times.putIfAbsent(day to number, start to end)
+                    }
+                } else {
+                    for (day in DayOfWeek.entries) {
+                        if ((0 until days.length()).any { days.optString(it).equals(day.name, ignoreCase = true) }) {
+                            times.putIfAbsent(day to number, start to end)
+                        }
+                    }
                 }
             }
         }
@@ -499,6 +545,7 @@ object DnevnikRuRepository {
                     weight = weight,
                     weightLabel = weightLabel,
                     comment = comment,
+                    lessonId = lid.takeIf { it.isNotBlank() },
                 ),
             )
         }
@@ -653,6 +700,7 @@ object DnevnikRuRepository {
         val attachStatusByLessonId: Map<String, String> = emptyMap(),
         val workTypesById: Map<String, Pair<String, Int>> = emptyMap(),
         val personalLessonIds: Set<String> = emptySet(),
+        val timesByLessonId: Map<String, Pair<String, String>> = emptyMap(),
     )
 
     private fun fetchWebDiaryMetadata(
@@ -681,6 +729,7 @@ object DnevnikRuRepository {
             val roomMap = mutableMapOf<String, String>()
             val attachMap = mutableMapOf<String, String>()
             val personalIds = mutableSetOf<String>()
+            val timesMap = mutableMapOf<String, Pair<String, String>>()
             runCatching {
                 val raw = httpGet(
                     "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
@@ -697,6 +746,16 @@ object DnevnikRuRepository {
                         val lid = l.optString("id")
                         if (lid.isBlank()) continue
                         personalIds.add(lid)
+                        val startT = clockTimes(l.optString("startTime").ifBlank { l.optString("start") }).firstOrNull()
+                        val endT = clockTimes(
+                            l.optString("endTime").ifBlank { l.optString("finishTime").ifBlank { l.optString("finish") } },
+                        ).firstOrNull()
+                        val hrs = clockTimes(l.optString("hours").ifBlank { l.optString("time") })
+                        val resolvedStart = startT ?: hrs.firstOrNull()
+                        val resolvedEnd = endT ?: hrs.getOrNull(1) ?: ""
+                        if (!resolvedStart.isNullOrBlank()) {
+                            timesMap[lid] = resolvedStart to resolvedEnd
+                        }
                         val place = l.optString("place").trim()
                         if (place.isNotBlank()) roomMap[lid] = place
                         val hw = l.optJSONObject("homework")
@@ -738,7 +797,7 @@ object DnevnikRuRepository {
                 }
             }
 
-            WebDiaryMetadata(roomMap, attachMap, workTypesMap, personalIds)
+            WebDiaryMetadata(roomMap, attachMap, workTypesMap, personalIds, timesMap)
         }.getOrDefault(WebDiaryMetadata())
     }
 
@@ -838,12 +897,17 @@ object DnevnikRuRepository {
             val rawNum = obj.optInt("number", 0)
             val weekday = runCatching { LocalDate.parse(date).dayOfWeek }.getOrNull()
             val bell = weekday?.let { bellMap[it to rawNum] }
+            val lessonId = obj.optString("id_str").ifBlank { obj.optString("id", "l-$i") }
             val displayNum = if (rawNum > 0) rawNum else list.size + 1
-            val startTime = bell?.first ?: obj.optString("hours", "").take(5).ifBlank { "Урок $displayNum" }
-            val endTime = bell?.second ?: ""
+            val hoursTimes = clockTimes(obj.optString("hours", ""))
+            val startTime = bell?.first?.takeIf { it.isNotBlank() }
+                ?: hoursTimes.firstOrNull()
+                ?: "Урок $displayNum"
+            val endTime = bell?.second?.takeIf { it.isNotBlank() }
+                ?: hoursTimes.getOrNull(1).orEmpty()
             list.add(
                 Lesson(
-                    id = obj.optString("id_str").ifBlank { obj.optString("id", "l-$i") },
+                    id = lessonId,
                     number = displayNum,
                     startTime = startTime,
                     endTime = endTime,
@@ -851,7 +915,13 @@ object DnevnikRuRepository {
                     room = obj.optString("place", "—").ifBlank { "—" },
                     teacher = obj.optString("teacherName", ""),
                     topic = obj.optString("title").takeIf { it.isNotBlank() },
-                    grades = grades.filter { it.date == date && it.subject == subject },
+                    grades = grades.filter { g ->
+                        if (!g.lessonId.isNullOrBlank()) {
+                            g.lessonId == lessonId
+                        } else {
+                            g.date == date && g.subject == subject
+                        }
+                    },
                 ),
             )
         }

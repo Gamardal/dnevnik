@@ -12,6 +12,35 @@ import ru.dnevnikplus.app.model.Lesson
 object DiaryCache {
     private const val PREFS = "dnevnik_cache_prefs"
     private const val KEY = "snapshot_json"
+    private const val HW_PREFS = "dnevnik_homework_prefs"
+    private const val HW_DONE_KEY = "completed_ids"
+
+    fun getCompletedHomeworkIds(context: Context): Set<String> =
+        context.getSharedPreferences(HW_PREFS, Context.MODE_PRIVATE)
+            .getStringSet(HW_DONE_KEY, emptySet())
+            ?.toSet()
+            ?: emptySet()
+
+    fun setHomeworkCompleted(context: Context, hwId: String, completed: Boolean) {
+        val prefs = context.getSharedPreferences(HW_PREFS, Context.MODE_PRIVATE)
+        val updated = (prefs.getStringSet(HW_DONE_KEY, emptySet()) ?: emptySet()).toMutableSet()
+        if (completed) updated.add(hwId) else updated.remove(hwId)
+        prefs.edit().putStringSet(HW_DONE_KEY, updated).apply()
+    }
+
+    fun applyCompletedHomework(context: Context, items: List<HomeworkItem>): List<HomeworkItem> {
+        val doneIds = getCompletedHomeworkIds(context)
+        if (doneIds.isEmpty()) return items
+        return items.map { item ->
+            if (item.id in doneIds && !item.isCompleted) item.copy(isCompleted = true) else item
+        }
+    }
+
+    fun clearAll(context: Context) {
+        listOf(PREFS, HW_PREFS, "dnevnik_grades_prefs", "dnevnik_schedule_notifications").forEach { name ->
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+    }
 
     fun save(context: Context, snapshot: DiarySnapshot) {
         runCatching {
@@ -98,6 +127,7 @@ object DiaryCache {
         put("weightLabel", g.weightLabel)
         put("teacher", g.teacher ?: "")
         put("comment", g.comment ?: "")
+        put("lessonId", g.lessonId ?: "")
     }
 
     private fun gradeFromJson(o: JSONObject) = Grade(
@@ -110,6 +140,7 @@ object DiaryCache {
         weightLabel = o.optString("weightLabel", "Обычная"),
         teacher = o.optString("teacher").takeIf { it.isNotBlank() },
         comment = o.optString("comment").takeIf { it.isNotBlank() },
+        lessonId = o.optString("lessonId").takeIf { it.isNotBlank() },
     )
 
     private fun attToJson(a: Attachment) = JSONObject().apply {
