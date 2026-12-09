@@ -29,7 +29,9 @@
 
 ---
 
-## Скриншоты (Android)
+## Скриншоты
+
+### Android (Kotlin + Jetpack Compose)
 
 <table>
   <tr>
@@ -39,10 +41,10 @@
     <td align="center"><b>Задания</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/schedule.png" width="190" alt="Расписание" /></td>
-    <td><img src="docs/screenshots/lesson-detail.png" width="190" alt="Детали урока" /></td>
-    <td><img src="docs/screenshots/widget.png" width="190" alt="Виджет" /></td>
-    <td><img src="docs/screenshots/homework.png" width="190" alt="Задания" /></td>
+    <td><img src="docs/screenshots/schedule.png" width="190" alt="Расписание Android" /></td>
+    <td><img src="docs/screenshots/lesson-detail.png" width="190" alt="Детали урока Android" /></td>
+    <td><img src="docs/screenshots/widget.png" width="190" alt="Виджет Android" /></td>
+    <td><img src="docs/screenshots/homework.png" width="190" alt="Задания Android" /></td>
   </tr>
   <tr>
     <td align="center"><b>Лента оценок</b></td>
@@ -51,9 +53,38 @@
     <td align="center"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/grades.png" width="190" alt="Лента оценок" /></td>
-    <td><img src="docs/screenshots/subjects.png" width="190" alt="По предметам" /></td>
-    <td><img src="docs/screenshots/calculator.png" width="190" alt="Калькулятор оценок" /></td>
+    <td><img src="docs/screenshots/grades.png" width="190" alt="Лента оценок Android" /></td>
+    <td><img src="docs/screenshots/subjects.png" width="190" alt="По предметам Android" /></td>
+    <td><img src="docs/screenshots/calculator.png" width="190" alt="Калькулятор оценок Android" /></td>
+    <td></td>
+  </tr>
+</table>
+
+### iOS (Swift + SwiftUI)
+
+<table>
+  <tr>
+    <td align="center"><b>Расписание</b></td>
+    <td align="center"><b>По предметам</b></td>
+    <td align="center"><b>Калькулятор оценок</b></td>
+    <td align="center"><b>Задания</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/ios-schedule.jpg" width="190" alt="Расписание iOS" /></td>
+    <td><img src="docs/screenshots/ios-subjects.jpg" width="190" alt="По предметам iOS" /></td>
+    <td><img src="docs/screenshots/ios-calculator.jpg" width="190" alt="Калькулятор оценок iOS" /></td>
+    <td><img src="docs/screenshots/ios-homework.jpg" width="190" alt="Задания iOS" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Лента оценок</b></td>
+    <td align="center"><b>Профиль и обновления</b></td>
+    <td align="center"></td>
+    <td align="center"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/ios-grades.jpg" width="190" alt="Лента оценок iOS" /></td>
+    <td><img src="docs/screenshots/ios-profile.jpg" width="190" alt="Профиль iOS" /></td>
+    <td></td>
     <td></td>
   </tr>
 </table>
