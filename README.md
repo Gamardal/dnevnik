@@ -1,26 +1,104 @@
-# Дневник+ (Native Android Kotlin, Native iOS Swift & GitHub CI)
+<div align="center">
+  <img src="assets/icon.png" alt="Дневник+" width="96" height="96" />
+  <h1>Дневник+</h1>
+  <p>
+    Нативный мобильный клиент для электронного дневника (<strong>Android</strong> &amp; <strong>iOS</strong>)<br />
+    с авторизацией через <strong>Госуслуги (ЕСИА)</strong>, точными средневзвешенными оценками, файлами уроков и виджетами.
+  </p>
 
-Современное приложение для электронного дневника с поддержкой регионов РФ, авторизацией через **Госуслуги (ЕСИА)**, расписанием, оценками с **причиной и важностью (весом)** и скачиванием файлов домашних заданий.
+  <p>
+    <a href="https://github.com/Gamardal/dnevnik/releases/latest">
+      <img src="https://img.shields.io/github/v/release/Gamardal/dnevnik?label=Release&color=2563EB" alt="Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
+    <img src="https://img.shields.io/badge/iOS-Swift%20%2B%20SwiftUI-000000?logo=apple&logoColor=white" alt="iOS" />
+    <img src="https://img.shields.io/badge/License-MIT-slate" alt="License" />
+  </p>
+</div>
 
-## Структура репозитория
-
-- [`android-kotlin/`](android-kotlin/) — нативное приложение для **Android** (**Kotlin + Jetpack Compose + Material 3**)
-- [`ios-swift/`](ios-swift/) — нативное приложение для **iOS** (**Swift + SwiftUI + WebKit + QuickLook**)
-- [`.github/workflows/build-native.yml`](.github/workflows/build-native.yml) — **GitHub Actions CI/CD** для автоматической сборки `app-debug.apk` (Android) и `DnevnikPlus-iOS-unsigned.ipa` (iOS)
-- [`src/`](src/) — кроссплатформенная версия на React Native (Expo)
+---
 
 ## Возможности
 
-- **Выбор региона и платформы**: ФГИС «Моя школа», Дневник.ру, Сетевой город (СГО / NetSchool), БАРС.Образование, МЭШ (Москва), Школьный портал МО + **Демо-режим**.
-- **Авторизация через Госуслуги (ЕСИА)**: встроенный WebView (`android.webkit.WebView` на Android, `WKWebView` на iOS) с перехватом cookies/токена.
-- **Расписание уроков**: дни недели, время, кабинет, преподаватель, тема урока, оценки за урок и превью ДЗ.
-- **Оценки — за что и по важности**: лента оценок с причиной и коэффициентом важности (`×1` – `×5`), а также вкладка «По предметам» со средневзвешенным баллом и расчётом количества пятёрок до `4.50`.
-- **Домашние задания и файлы**: фильтры, отметка выполнения, скачивание и открытие файлов (`FileProvider` на Android, `QuickLook` на iOS).
+- **Регионы РФ и Госуслуги (ЕСИА)** — вход через встроенный WebView с поддержкой Дневник.ру, ФГИС «Моя школа», Сетевого города (NetSchool), БАРС, МЭШ и Школьного портала МО, а также **Демо-режим** для ознакомления без аккаунта.
+- **Умное расписание** — персональная фильтрация по подгруппам ученика, расписание звонков по дням недели (уровень группы и школы), номера кабинетов и компактная лента дней с месяцем. По нажатию на урок открывается карточка с темой, полным ДЗ и прикреплёнными файлами.
+- **Оценки с реальными весами школы** — лента с причиной и важностью (`×1`–`×5`), вкладка «По предметам» с точным расчётом средневзвешенного балла и **интерактивным калькулятором** (можно подбирать нужные оценки до цели и редактировать существующие).
+- **Домашние задания и вложения** — фильтры («Актуальные», «С файлами», «Выполнено», «Все»), сохранение отметок выполнения, индикация обязательности прикрепления файла и скачивание/просмотр материалов (`FileProvider` на Android, `QuickLook` на iOS).
+- **Виджеты и уведомления** — тёмный адаптивный виджет рабочего стола на Android (независимый от системного масштаба шрифта, с кнопкой обновления и текущим уроком) и виджет WidgetKit для iOS (экран «Домой» и экран блокировки), уведомления о новых оценках и вечернее напоминание «Расписание на завтра» после 20:00.
+- **Офлайн-кэш и автообновление** — мгновенный запуск из локального кэша, проверка обновлений в GitHub Releases на Android и готовый источник [`altstore-source.json`](altstore-source.json) для AltStore / SideStore / TrollStore на iOS.
 
-## Сборка через GitHub Actions
+---
 
-При каждом `push` в ветку `main` или `master` (или вручную во вкладке **Actions → Build Native Android & iOS → Run workflow**) GitHub автоматически собирает:
-- `DnevnikPlus-Android-APK` (`app-debug.apk`)
-- `DnevnikPlus-iOS-IPA` (`DnevnikPlus-iOS-unsigned.ipa`)
+## Скриншоты (Android)
 
-Артефакты доступны для скачивания на странице запуска workflow в разделе **Artifacts**.
+<table>
+  <tr>
+    <td align="center"><b>Расписание</b></td>
+    <td align="center"><b>Детали урока</b></td>
+    <td align="center"><b>Виджет</b></td>
+    <td align="center"><b>Задания</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/schedule.png" width="190" alt="Расписание" /></td>
+    <td><img src="docs/screenshots/lesson-detail.png" width="190" alt="Детали урока" /></td>
+    <td><img src="docs/screenshots/widget.png" width="190" alt="Виджет" /></td>
+    <td><img src="docs/screenshots/homework.png" width="190" alt="Задания" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Лента оценок</b></td>
+    <td align="center"><b>По предметам</b></td>
+    <td align="center"><b>Калькулятор оценок</b></td>
+    <td align="center"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/grades.png" width="190" alt="Лента оценок" /></td>
+    <td><img src="docs/screenshots/subjects.png" width="190" alt="По предметам" /></td>
+    <td><img src="docs/screenshots/calculator.png" width="190" alt="Калькулятор оценок" /></td>
+    <td></td>
+  </tr>
+</table>
+
+---
+
+## Установка
+
+### Android
+1. Скачайте [`DnevnikPlus-Android.apk`](https://github.com/Gamardal/dnevnik/releases/latest/download/DnevnikPlus-Android.apk) из последнего релиза.
+2. Установите APK на устройство. Новые версии приложение умеет проверять и скачивать само во вкладке **Профиль → Проверить обновления**.
+
+### iOS (TrollStore / AltStore / SideStore)
+- **TrollStore**: установите [`DnevnikPlus-iOS-unsigned.ipa`](https://github.com/Gamardal/dnevnik/releases/latest/download/DnevnikPlus-iOS-unsigned.ipa) напрямую.
+- **AltStore / SideStore**: добавьте источник обновлений в приложение:
+  ```text
+  https://raw.githubusercontent.com/Gamardal/dnevnik/main/altstore-source.json
+  ```
+
+---
+
+## Структура репозитория
+
+| Путь | Описание |
+| --- | --- |
+| [`android-kotlin/`](android-kotlin/) | Нативное приложение для Android (**Kotlin**, Jetpack Compose, Material 3, WorkManager, AppWidget) |
+| [`ios-swift/`](ios-swift/) | Нативное приложение для iOS (**Swift**, SwiftUI, WebKit, QuickLook, WidgetKit) |
+| [`altstore-source.json`](altstore-source.json) | Манифест источника обновлений для AltStore / SideStore |
+| [`.github/workflows/build-native.yml`](.github/workflows/build-native.yml) | Сборка `DnevnikPlus-Android.apk` и `DnevnikPlus-iOS-unsigned.ipa` в GitHub Actions |
+| [`src/`](src/) | Прототип на React Native (Expo) |
+
+---
+
+## Локальная сборка
+
+### Android (JDK 17 + Android SDK)
+```bash
+cd android-kotlin
+gradle assembleDebug --no-daemon
+```
+Готовый APK появится в `android-kotlin/app/build/outputs/apk/debug/app-debug.apk`.
+
+### iOS (macOS + Xcode + XcodeGen)
+```bash
+cd ios-swift
+xcodegen generate
+xcodebuild -project DnevnikPlus.xcodeproj -scheme DnevnikPlus -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
