@@ -15,11 +15,11 @@
       "tintColor": "2563EB",
       "versions": [
         {
-          "version": "1.0.26",
-          "date": "2026-12-09",
+          "version": "1.0.27",
+          "date": "2026-12-19",
           "size": 2600000,
-          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.26/DnevnikPlus-iOS-unsigned.ipa",
-          "localizedDescription": "Новый тёмный виджет с независимым от масштаба шрифтом, исправленное автообновление, точные звонки и сохранение отметок ДЗ.",
+          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.27/DnevnikPlus-iOS-unsigned.ipa",
+          "localizedDescription": "Улучшенная фильтрация подгрупп в расписании, удаление дублей предметов в оценках и сортировка/фильтры во вкладке «Задания».",
           "minOSVersion": "16.0"
         }
       ],

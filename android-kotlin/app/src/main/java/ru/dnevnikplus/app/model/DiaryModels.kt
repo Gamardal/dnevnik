@@ -119,9 +119,11 @@ object GradeUtils {
     }
 
     fun groupBySubject(grades: List<Grade>, allSubjects: List<String> = emptyList()): List<SubjectSummary> {
-        val grouped = grades.groupBy { it.subject }.toMutableMap()
-        for (subj in allSubjects) {
-            if (!grouped.containsKey(subj)) {
+        val grouped = grades.groupBy { it.subject.trim() }.toMutableMap()
+        val seenNormalized = grouped.keys.map { it.lowercase() }.toMutableSet()
+        for (rawSubj in allSubjects) {
+            val subj = rawSubj.trim()
+            if (subj.isNotBlank() && seenNormalized.add(subj.lowercase())) {
                 grouped[subj] = emptyList()
             }
         }
@@ -136,7 +138,7 @@ object GradeUtils {
                     grades = sorted,
                 )
             }
-            .sortedBy { it.subject }
+            .sortedBy { it.subject.lowercase() }
     }
 
     fun formatAvg(value: Double): String {

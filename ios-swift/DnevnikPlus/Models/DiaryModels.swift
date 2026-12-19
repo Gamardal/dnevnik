@@ -121,9 +121,13 @@ enum GradeUtils {
     }
 
     static func groupBySubject(_ grades: [Grade], allSubjects: [String] = []) -> [SubjectSummary] {
-        var grouped = Dictionary(grouping: grades, by: \.subject)
-        for subj in allSubjects where grouped[subj] == nil {
-            grouped[subj] = []
+        var grouped = Dictionary(grouping: grades, by: { $0.subject.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var seenNormalized = Set(grouped.keys.map { $0.lowercased() })
+        for rawSubj in allSubjects {
+            let subj = rawSubj.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subj.isEmpty && seenNormalized.insert(subj.lowercased()).inserted {
+                grouped[subj] = []
+            }
         }
         return grouped
             .map { subject, list in
@@ -136,7 +140,7 @@ enum GradeUtils {
                     grades: sorted
                 )
             }
-            .sorted { $0.subject < $1.subject }
+            .sorted { $0.subject.lowercased() < $1.subject.lowercased() }
     }
 
     static func formatAvg(_ value: Double) -> String {

@@ -100,6 +100,16 @@ private struct RootView: View {
 private struct MainTabView: View {
     @EnvironmentObject private var store: DiaryStore
 
+    private var upcomingWeekHomeworkCount: Int {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let today = fmt.string(from: Date())
+        let weekEnd = fmt.string(from: Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date())
+        return store.homework.filter {
+            !$0.isCompleted && !$0.dueDate.isEmpty && $0.dueDate >= today && $0.dueDate <= weekEnd
+        }.count
+    }
+
     var body: some View {
         TabView {
             ScheduleView()
@@ -116,7 +126,7 @@ private struct MainTabView: View {
                 .tabItem {
                     Label("Задания", systemImage: "doc.text")
                 }
-                .badge(store.homework.filter { !$0.isCompleted }.count)
+                .badge(upcomingWeekHomeworkCount)
 
             ProfileView()
                 .tabItem {

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct HomeworkView: View {
     @EnvironmentObject private var store: DiaryStore
     @State private var filter: HwFilter = .active
+    @State private var selectedSubject: String? = nil
     @State private var previewURL: URL?
     @State private var errorMessage: String?
     @State private var uploadTargetHwId: String?
@@ -25,7 +26,13 @@ struct HomeworkView: View {
         return fmt.string(from: Date())
     }
 
-    private var filteredItems: [HomeworkItem] {
+    private var weekEndStr: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date())
+    }
+
+    private var baseFilteredItems: [HomeworkItem] {
         let today = todayStr
         switch filter {
         case .all:
@@ -39,9 +46,36 @@ struct HomeworkView: View {
         }
     }
 
+    private var availableSubjects: [String] {
+        Array(Set(baseFilteredItems.map(\.subject).filter { !$0.isEmpty })).sorted()
+    }
+
+    private var filteredItems: [HomeworkItem] {
+        guard let subj = selectedSubject, availableSubjects.contains(subj) else {
+            return baseFilteredItems
+        }
+        return baseFilteredItems.filter { $0.subject == subj }
+    }
+
+    private var upcoming7Count: Int {
+        let today = todayStr
+        let weekEnd = weekEndStr
+        return store.homework.filter { !$0.isCompleted && !$0.dueDate.isEmpty && $0.dueDate >= today && $0.dueDate <= weekEnd }.count
+    }
+
+    private var activeTotalCount: Int {
+        let today = todayStr
+        return store.homework.filter { !$0.isCompleted && ($0.dueDate >= today || $0.dueDate.isEmpty) }.count
+    }
+
     private var groupedByDate: [(date: String, title: String, items: [HomeworkItem])] {
         let grouped = Dictionary(grouping: filteredItems) { $0.dueDate.isEmpty ? "Без срока" : $0.dueDate }
-        let sortedKeys = grouped.keys.sorted(by: >)
+        let ascending = (filter == .active || filter == .files)
+        let sortedKeys = grouped.keys.sorted { a, b in
+            if a == "Без срока" { return false }
+            if b == "Без срока" { return true }
+            return ascending ? (a < b) : (a > b)
+        }
         return sortedKeys.map { key in
             (date: key, title: formatDateHeader(key), items: grouped[key] ?? [])
         }
@@ -72,6 +106,51 @@ struct HomeworkView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
+
+                HStack {
+                    Text("На 7 дней: \(upcoming7Count) • Всего актуальных: \(activeTotalCount)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal)
+
+                if availableSubjects.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                selectedSubject = nil
+                            } label: {
+                                Text("Все предметы")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(selectedSubject == nil ? Color.blue : Color(.secondarySystemGroupedBackground))
+                                    .foregroundStyle(selectedSubject == nil ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(availableSubjects, id: \.self) { subj in
+                                let isSel = selectedSubject == subj
+                                Button {
+                                    selectedSubject = isSel ? nil : subj
+                                } label: {
+                                    Text(subj)
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(isSel ? Color.blue : Color(.secondarySystemGroupedBackground))
+                                        .foregroundStyle(isSel ? .white : .primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                }
 
                 if filteredItems.isEmpty {
                     Spacer()

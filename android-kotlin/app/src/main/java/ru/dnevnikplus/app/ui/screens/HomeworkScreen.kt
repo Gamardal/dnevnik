@@ -74,7 +74,9 @@ fun HomeworkScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(HwFilter.ACTIVE) }
+    var selectedSubject by remember { mutableStateOf<String?>(null) }
     val todayStr = remember { java.time.LocalDate.now().toString() }
+    val weekEndStr = remember { java.time.LocalDate.now().plusDays(7).toString() }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var downloadedPaths by remember { mutableStateOf(mapOf<String, File>()) }
     var uploadingHwIds by remember { mutableStateOf(setOf<String>()) }
@@ -99,7 +101,7 @@ fun HomeworkScreen(
         }
     }
 
-    val filtered = remember(homework, filter, todayStr) {
+    val baseFiltered = remember(homework, filter, todayStr) {
         when (filter) {
             HwFilter.ALL -> homework
             HwFilter.ACTIVE -> homework.filter { !it.isCompleted && (it.dueDate >= todayStr || it.dueDate.isBlank()) }
@@ -107,10 +109,27 @@ fun HomeworkScreen(
             HwFilter.DONE -> homework.filter { it.isCompleted }
         }
     }
-    val grouped = remember(filtered) {
-        filtered.groupBy { it.dueDate.ifBlank { "Без срока" } }
-            .entries
-            .sortedByDescending { it.key }
+    val availableSubjects = remember(baseFiltered) {
+        baseFiltered.map { it.subject }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val filtered = remember(baseFiltered, selectedSubject) {
+        val subj = selectedSubject
+        if (subj == null || subj !in availableSubjects) baseFiltered
+        else baseFiltered.filter { it.subject == subj }
+    }
+    val grouped = remember(filtered, filter) {
+        val map = filtered.groupBy { it.dueDate.ifBlank { "Без срока" } }.entries
+        if (filter == HwFilter.ACTIVE || filter == HwFilter.FILES) {
+            map.sortedWith(compareBy<Map.Entry<String, List<HomeworkItem>>> { it.key == "Без срока" }.thenBy { it.key })
+        } else {
+            map.sortedByDescending { it.key }
+        }
+    }
+    val upcoming7Count = remember(homework, todayStr, weekEndStr) {
+        homework.count { !it.isCompleted && it.dueDate in todayStr..weekEndStr }
+    }
+    val activeTotalCount = remember(homework, todayStr) {
+        homework.count { !it.isCompleted && (it.dueDate >= todayStr || it.dueDate.isBlank()) }
     }
 
     Column(
@@ -126,7 +145,7 @@ fun HomeworkScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Отмечайте выполненное и скачивайте файлы",
+                text = "На 7 дней: $upcoming7Count • Всего актуальных: $activeTotalCount",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -142,6 +161,28 @@ fun HomeworkScreen(
                     onClick = { filter = item },
                     label = { Text(item.label) },
                 )
+            }
+        }
+
+        if (availableSubjects.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedSubject == null,
+                        onClick = { selectedSubject = null },
+                        label = { Text("Все предметы", fontSize = 12.sp) },
+                    )
+                }
+                items(availableSubjects) { subj ->
+                    FilterChip(
+                        selected = selectedSubject == subj,
+                        onClick = { selectedSubject = if (selectedSubject == subj) null else subj },
+                        label = { Text(subj, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
             }
         }
 

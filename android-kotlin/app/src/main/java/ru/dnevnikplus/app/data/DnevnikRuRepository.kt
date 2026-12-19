@@ -235,13 +235,33 @@ object DnevnikRuRepository {
         val schoolObj = firstMembership.optJSONObject("school")
         val schoolId = schoolObj?.optString("id_str").orEmpty()
         val schoolName = schoolObj?.optString("name") ?: "Школа"
-        val eduGroup = firstMembership.optJSONArray("eduGroupMemberships")
-            ?.optJSONObject(0)?.optJSONObject("eduGroup")
-            ?: firstMembership.optJSONObject("group")
-        val groupId = eduGroup?.optString("id_str").orEmpty()
+        val eduMembershipsArr = firstMembership.optJSONArray("eduGroupMemberships") ?: JSONArray()
+        val myGroupIds = mutableSetOf<String>()
+        var mainEduGroup: JSONObject? = null
+        for (i in 0 until eduMembershipsArr.length()) {
+            val g = eduMembershipsArr.optJSONObject(i)?.optJSONObject("eduGroup") ?: continue
+            val gid = g.optString("id_str").ifBlank { g.optString("id") }
+            if (gid.isNotBlank()) myGroupIds.add(gid)
+            val gType = g.optString("type")
+            if (mainEduGroup == null || gType.equals("Group", ignoreCase = true)) {
+                mainEduGroup = g
+            }
+        }
+        val eduGroup = mainEduGroup ?: firstMembership.optJSONObject("group")
+        val groupId = eduGroup?.optString("id_str")?.ifBlank { eduGroup.optString("id") }.orEmpty()
+        if (groupId.isNotBlank()) myGroupIds.add(groupId)
         val className = eduGroup?.optString("name") ?: "Класс"
+        runCatching {
+            val pGroupsRaw = httpGet("https://api.dnevnik.ru/v2/persons/$personId/edu-groups", "", token)
+            val pGroupsArr = JSONArray(pGroupsRaw)
+            for (i in 0 until pGroupsArr.length()) {
+                val g = pGroupsArr.optJSONObject(i) ?: continue
+                val gid = g.optString("id_str").ifBlank { g.optString("id") }
+                if (gid.isNotBlank()) myGroupIds.add(gid)
+            }
+        }
         val subjectsArr = eduGroup?.optJSONArray("subjects") ?: JSONArray()
-        val allSubjects = (0 until subjectsArr.length())
+        val fallbackCurriculumSubjects = (0 until subjectsArr.length())
             .mapNotNull { subjectsArr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
             .distinct()
             .sorted()
@@ -323,7 +343,7 @@ object DnevnikRuRepository {
         }
         val grades = parseMarks(marksRaw, lessonSubjectById, workInfoById, webDiary.workTypesById)
         val rawHomework = parseHomeworks(homeworksRaw, lessonTopicById).sortedByDescending { it.dueDate }
-        val rawBaseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap)
+        val rawBaseSchedule = parseLessons(lessonsRaw, LocalDate.parse(semStart), grades, bellMap, myGroupIds)
         val todayDate = LocalDate.now()
         val diaryFilterStart = todayDate.minusDays(13).toString()
         val diaryFilterEnd = todayDate.plusDays(20).toString()
@@ -417,6 +437,14 @@ object DnevnikRuRepository {
                 },
             )
         }
+
+        val personalSubjects = schedule
+            .flatMap { it.lessons }
+            .map { it.subject.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+        val allSubjects = if (personalSubjects.isNotEmpty()) personalSubjects else fallbackCurriculumSubjects
 
         return LiveLoadResult(
             snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework, allSubjects = allSubjects),
@@ -721,7 +749,7 @@ object DnevnikRuRepository {
             val loc = conn.getHeaderField("Location").orEmpty()
             conn.disconnect()
             val regionMatch = Regex("/r/([^/]+)").find(loc)?.groupValues?.getOrNull(1)
-                ?: return@runCatching WebDiaryMetadata()
+            val regionPrefix = if (!regionMatch.isNullOrBlank()) "/r/$regionMatch" else ""
 
             val nowSec = System.currentTimeMillis() / 1000L
             val startSec = nowSec - 14L * 86400L
@@ -732,7 +760,7 @@ object DnevnikRuRepository {
             val timesMap = mutableMapOf<String, Pair<String, String>>()
             runCatching {
                 val raw = httpGet(
-                    "https://dnevnik.ru/r/$regionMatch/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
+                    "https://dnevnik.ru$regionPrefix/api/v2/marks/diary?personId=$personId&schoolId=$schoolId&startDate=$startSec&finishDate=$endSec",
                     cookies,
                     null,
                 )
@@ -768,7 +796,7 @@ object DnevnikRuRepository {
 
             val workTypesMap = mutableMapOf<String, Pair<String, Int>>()
             runCatching {
-                val marksUrl = "https://dnevnik.ru/r/$regionMatch/api/v2/marks/school/$schoolId/person/$personId?groupId=$groupId&timestamp=${System.currentTimeMillis()}"
+                val marksUrl = "https://dnevnik.ru$regionPrefix/api/v2/marks/school/$schoolId/person/$personId?groupId=$groupId&timestamp=${System.currentTimeMillis()}"
                 val mRaw = httpGet(marksUrl, cookies, null)
                 val mRoot = JSONObject(mRaw)
                 val wtArr = mRoot.optJSONArray("workTypes") ?: JSONArray()
@@ -883,12 +911,31 @@ object DnevnikRuRepository {
         monday: LocalDate,
         grades: List<Grade>,
         bellMap: Map<Pair<DayOfWeek, Int>, Pair<String, String>> = emptyMap(),
+        myGroupIds: Set<String> = emptySet(),
     ): List<DaySchedule> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val byDate = mutableMapOf<String, MutableList<Lesson>>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optBoolean("isCanceled", false) || obj.optString("status").equals("Canceled", ignoreCase = true)) {
+                continue
+            }
+            if (myGroupIds.isNotEmpty()) {
+                val sgArr = obj.optJSONArray("subgroupIds") ?: obj.optJSONArray("groupIds")
+                if (sgArr != null && sgArr.length() > 0) {
+                    val matchesSubgroup = (0 until sgArr.length()).any { idx ->
+                        val sgId = sgArr.optString(idx)
+                        sgId.isNotBlank() && sgId in myGroupIds
+                    }
+                    if (!matchesSubgroup) continue
+                } else {
+                    val lGroup = obj.optJSONObject("group")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
+                        ?: obj.optJSONObject("eduGroup")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
+                        ?: obj.optString("groupId").ifBlank { obj.optString("eduGroupId") }
+                    if (lGroup.isNotBlank() && lGroup !in myGroupIds) continue
+                }
+            }
             val date = obj.optString("date", "").take(10)
             if (date.isBlank()) continue
             val subject = obj.optJSONObject("subject")?.optString("name")

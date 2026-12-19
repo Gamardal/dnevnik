@@ -401,18 +401,35 @@ final class DiaryStore: ObservableObject {
         let schoolName = schoolObj?["name"] as? String ?? currentSession.schoolName
 
         let eduMemberships = firstMembership["eduGroupMemberships"] as? [[String: Any]] ?? []
-        let eduGroup = (eduMemberships.first?["eduGroup"] as? [String: Any])
-            ?? (firstMembership["group"] as? [String: Any])
+        var myGroupIds: Set<String> = []
+        var mainEduGroup: [String: Any]?
+        for m in eduMemberships {
+            guard let g = m["eduGroup"] as? [String: Any] else { continue }
+            let gid = (g["id_str"] as? String) ?? (g["id"] as? NSNumber)?.stringValue ?? ""
+            if !gid.isEmpty { myGroupIds.insert(gid) }
+            let gType = g["type"] as? String ?? ""
+            if mainEduGroup == nil || gType.caseInsensitiveCompare("Group") == .orderedSame {
+                mainEduGroup = g
+            }
+        }
+        let eduGroup = mainEduGroup ?? (firstMembership["group"] as? [String: Any])
         let groupId = (eduGroup?["id_str"] as? String)
             ?? (eduGroup?["id"] as? NSNumber)?.stringValue
             ?? ""
+        if !groupId.isEmpty { myGroupIds.insert(groupId) }
         let className = eduGroup?["name"] as? String ?? currentSession.className
+        if let pGroupsData = try? await apiGet("https://api.dnevnik.ru/v2/persons/\(personId)/edu-groups", token: token),
+           let pGroupsArr = try? JSONSerialization.jsonObject(with: pGroupsData) as? [[String: Any]] {
+            for g in pGroupsArr {
+                let gid = (g["id_str"] as? String) ?? (g["id"] as? NSNumber)?.stringValue ?? ""
+                if !gid.isEmpty { myGroupIds.insert(gid) }
+            }
+        }
 
         self.cachedPersonId = personId
         self.cachedSchoolId = schoolId
         let subjectsArr = eduGroup?["subjects"] as? [[String: Any]] ?? []
-        let extractedSubjects = subjectsArr.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
-        self.allSubjects = Array(Set(extractedSubjects)).sorted()
+        let fallbackCurriculumSubjects = Array(Set(subjectsArr.compactMap { $0["name"] as? String }.filter { !$0.isEmpty })).sorted()
 
         self.session = AuthSession(
             systemId: currentSession.systemId,
@@ -504,7 +521,7 @@ final class DiaryStore: ObservableObject {
             webMeta = ([:], [:], [:], [], [:])
         }
         let parsedGrades = parseMarks(marksArr, lessonSubjectById: lessonSubjectById, workInfoById: workInfoById, schoolWorkTypes: webMeta.workTypes)
-        let rawBaseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap)
+        let rawBaseSchedule = parseLessons(lessonsArr, grades: parsedGrades, bellMap: bellMap, myGroupIds: myGroupIds)
         let diaryFilterStart = fmt.string(from: Calendar.current.date(byAdding: .day, value: -13, to: Date()) ?? Date())
         let diaryFilterEnd = fmt.string(from: Calendar.current.date(byAdding: .day, value: 20, to: Date()) ?? Date())
         let baseSchedule: [DaySchedule]
@@ -610,6 +627,11 @@ final class DiaryStore: ObservableObject {
             )
         }
 
+        let personalSubjects = Array(Set(
+            parsedSchedule.flatMap { $0.lessons.map { $0.subject.trimmingCharacters(in: .whitespacesAndNewlines) } }
+                .filter { !$0.isEmpty }
+        )).sorted()
+        self.allSubjects = personalSubjects.isEmpty ? fallbackCurriculumSubjects : personalSubjects
         self.grades = parsedGrades
         self.homework = applyCompletedHomework(parsedHomework)
         self.schedule = parsedSchedule
@@ -1096,12 +1118,12 @@ final class DiaryStore: ObservableObject {
         feedReq.timeoutInterval = 8
         feedReq.setValue(cookies, forHTTPHeaderField: "Cookie")
         feedReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        guard let (_, resp) = try? await URLSession.shared.data(for: feedReq),
-              let finalUrl = resp.url?.absoluteString,
-              let range = finalUrl.range(of: "/r/[^/]+", options: .regularExpression) else {
-            return ([:], [:], [:], [], [:])
+        var regionPrefix = ""
+        if let (_, resp) = try? await URLSession.shared.data(for: feedReq),
+           let finalUrl = resp.url?.absoluteString,
+           let range = finalUrl.range(of: "/r/[^/]+", options: .regularExpression) {
+            regionPrefix = String(finalUrl[range])
         }
-        let regionPrefix = String(finalUrl[range])
         let nowSec = Int(Date().timeIntervalSince1970)
         let startSec = nowSec - 14 * 86400
         let endSec = nowSec + 21 * 86400
@@ -1121,7 +1143,11 @@ final class DiaryStore: ObservableObject {
                let days = root["days"] as? [[String: Any]] {
                 for d in days {
                     for l in (d["lessons"] as? [[String: Any]] ?? []) {
-                        guard let lid = l["id"] as? String, !lid.isEmpty else { continue }
+                        let lid = (l["id_str"] as? String)
+                            ?? (l["id"] as? String)
+                            ?? (l["id"] as? NSNumber)?.stringValue
+                            ?? ""
+                        guard !lid.isEmpty else { continue }
                         personalIds.insert(lid)
                         let start = Self.clockTimes((l["startTime"] as? String) ?? (l["start"] as? String) ?? "").first
                         let end = Self.clockTimes((l["endTime"] as? String) ?? (l["finishTime"] as? String) ?? (l["finish"] as? String) ?? "").first
@@ -1261,7 +1287,8 @@ final class DiaryStore: ObservableObject {
     private func parseLessons(
         _ arr: [[String: Any]],
         grades: [Grade],
-        bellMap: [String: [Int: BellTime]]
+        bellMap: [String: [Int: BellTime]],
+        myGroupIds: Set<String> = []
     ) -> [DaySchedule] {
         let calendarDate = DateFormatter()
         calendarDate.locale = Locale(identifier: "en_US_POSIX")
@@ -1271,6 +1298,30 @@ final class DiaryStore: ObservableObject {
         weekdayName.dateFormat = "EEEE"
         var byDate: [String: [Lesson]] = [:]
         for (idx, obj) in arr.enumerated() {
+            if (obj["isCanceled"] as? Bool) == true || ((obj["status"] as? String)?.caseInsensitiveCompare("Canceled") == .orderedSame) {
+                continue
+            }
+            if !myGroupIds.isEmpty {
+                let sgRaw = (obj["subgroupIds"] as? [Any]) ?? (obj["groupIds"] as? [Any])
+                if let sgRaw, !sgRaw.isEmpty {
+                    let sgIds = sgRaw.compactMap { ($0 as? String) ?? ($0 as? NSNumber)?.stringValue }.filter { !$0.isEmpty }
+                    if !sgIds.isEmpty && Set(sgIds).isDisjoint(with: myGroupIds) {
+                        continue
+                    }
+                } else {
+                    let gObj = (obj["group"] as? [String: Any]) ?? (obj["eduGroup"] as? [String: Any])
+                    let lGroup = (gObj?["id_str"] as? String)
+                        ?? (gObj?["id"] as? NSNumber)?.stringValue
+                        ?? (obj["groupId"] as? String)
+                        ?? (obj["groupId"] as? NSNumber)?.stringValue
+                        ?? (obj["eduGroupId"] as? String)
+                        ?? (obj["eduGroupId"] as? NSNumber)?.stringValue
+                        ?? ""
+                    if !lGroup.isEmpty && !myGroupIds.contains(lGroup) {
+                        continue
+                    }
+                }
+            }
             let date = String((obj["date"] as? String ?? "").prefix(10))
             guard !date.isEmpty else { continue }
             let subject = (obj["subject"] as? [String: Any])?["name"] as? String ?? "Урок"
