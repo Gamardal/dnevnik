@@ -1309,9 +1309,22 @@ final class DiaryStore: ObservableObject {
                         continue
                     }
                 } else {
-                    let gObj = (obj["group"] as? [String: Any]) ?? (obj["eduGroup"] as? [String: Any])
+                    let gObj = (obj["subgroup"] as? [String: Any])
+                        ?? (obj["group"] as? [String: Any])
+                        ?? (obj["eduGroup"] as? [String: Any])
                     let lGroup = (gObj?["id_str"] as? String)
                         ?? (gObj?["id"] as? NSNumber)?.stringValue
+                        ?? (obj["subgroup_str"] as? String)
+                        ?? (obj["subgroup"] as? String)
+                        ?? (obj["subgroup"] as? NSNumber)?.stringValue
+                        ?? (obj["subgroupId"] as? String)
+                        ?? (obj["subgroupId"] as? NSNumber)?.stringValue
+                        ?? (obj["group_str"] as? String)
+                        ?? (obj["group"] as? String)
+                        ?? (obj["group"] as? NSNumber)?.stringValue
+                        ?? (obj["eduGroup_str"] as? String)
+                        ?? (obj["eduGroup"] as? String)
+                        ?? (obj["eduGroup"] as? NSNumber)?.stringValue
                         ?? (obj["groupId"] as? String)
                         ?? (obj["groupId"] as? NSNumber)?.stringValue
                         ?? (obj["eduGroupId"] as? String)
@@ -1371,9 +1384,22 @@ final class DiaryStore: ObservableObject {
         shortFmt.locale = Locale(identifier: "ru_RU")
         shortFmt.dateFormat = "EE"
 
+        let gradedSubjects = Set(grades.map { $0.subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         return byDate.keys.sorted().map { iso in
             let d = isoFmt.date(from: iso) ?? Date()
-            let lessons = (byDate[iso] ?? []).sorted { $0.number < $1.number }
+            let rawLessons = (byDate[iso] ?? []).sorted { $0.number < $1.number }
+            let lessons: [Lesson]
+            if gradedSubjects.isEmpty {
+                lessons = rawLessons
+            } else {
+                let groupedBySlot = Dictionary(grouping: rawLessons, by: \.number)
+                lessons = groupedBySlot.values.flatMap { slotLessons -> [Lesson] in
+                    if slotLessons.count > 1 && slotLessons.contains(where: { gradedSubjects.contains($0.subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
+                        return slotLessons.filter { gradedSubjects.contains($0.subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                    }
+                    return slotLessons
+                }.sorted { $0.number < $1.number }
+            }
             return DaySchedule(
                 date: iso,
                 dayOfWeek: fullFmt.string(from: d).capitalized,

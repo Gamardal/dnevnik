@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "1.0.27"
-    CURRENT_PROJECT_VERSION: "27"
+    MARKETING_VERSION: "1.0.28"
+    CURRENT_PROJECT_VERSION: "28"
 targets:
   DnevnikPlus:
     type: application

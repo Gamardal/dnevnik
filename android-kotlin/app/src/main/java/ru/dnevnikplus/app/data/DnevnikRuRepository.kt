@@ -930,9 +930,18 @@ object DnevnikRuRepository {
                     }
                     if (!matchesSubgroup) continue
                 } else {
-                    val lGroup = obj.optJSONObject("group")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
+                    val lGroup = obj.optJSONObject("subgroup")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
+                        ?: obj.optJSONObject("group")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
                         ?: obj.optJSONObject("eduGroup")?.let { it.optString("id_str").ifBlank { it.optString("id") } }
-                        ?: obj.optString("groupId").ifBlank { obj.optString("eduGroupId") }
+                        ?: obj.optString("subgroup_str").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("subgroup").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("subgroupId").takeIf { it.isNotBlank() }
+                        ?: obj.optString("group_str").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("group").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("eduGroup_str").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("eduGroup").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                        ?: obj.optString("groupId").takeIf { it.isNotBlank() }
+                        ?: obj.optString("eduGroupId").orEmpty()
                     if (lGroup.isNotBlank() && lGroup !in myGroupIds) continue
                 }
             }
@@ -973,10 +982,22 @@ object DnevnikRuRepository {
             )
         }
 
+        val gradedSubjects = grades.map { it.subject.trim().lowercase() }.toSet()
         val ruLocale = Locale("ru")
         return byDate.keys.sorted().map { iso ->
             val d = LocalDate.parse(iso)
-            val lessons = byDate[iso]?.sortedBy { it.number }.orEmpty()
+            val rawLessons = byDate[iso]?.sortedBy { it.number }.orEmpty()
+            val lessons = if (gradedSubjects.isEmpty()) {
+                rawLessons
+            } else {
+                rawLessons.groupBy { it.number }.values.flatMap { slotLessons ->
+                    if (slotLessons.size > 1 && slotLessons.any { it.subject.trim().lowercase() in gradedSubjects }) {
+                        slotLessons.filter { it.subject.trim().lowercase() in gradedSubjects }
+                    } else {
+                        slotLessons
+                    }
+                }.sortedBy { it.number }
+            }
             val dayName = d.dayOfWeek.getDisplayName(TextStyle.FULL, ruLocale)
                 .replaceFirstChar { it.uppercase() }
             val shortName = d.dayOfWeek.getDisplayName(TextStyle.SHORT, ruLocale)
