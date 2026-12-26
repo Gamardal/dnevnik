@@ -34,6 +34,7 @@ struct GosuslugiAuthSheet: View {
 
                 GosuslugiWebView(
                     url: startURL,
+                    regionId: region.id,
                     callbackPatterns: region.callbackUrlPatterns,
                     onURLChange: { currentURLString = $0 },
                     onCapture: { token, cookies in
@@ -43,9 +44,9 @@ struct GosuslugiAuthSheet: View {
 
                 Button {
                     WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                        let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                        let cookieHeader = Self.buildCookieHeader(from: cookies, regionId: region.id)
                         DispatchQueue.main.async {
-                            completeAuth(token: nil, cookies: cookieHeader.isEmpty ? nil : cookieHeader)
+                            completeAuth(token: nil, cookies: cookieHeader)
                         }
                     }
                 } label: {
@@ -71,6 +72,25 @@ struct GosuslugiAuthSheet: View {
         URL(string: currentURLString)?.host ?? "esia.gosuslugi.ru"
     }
 
+    fileprivate static func buildCookieHeader(from cookies: [HTTPCookie], regionId: RegionSystemId) -> String? {
+        let relevant: [HTTPCookie]
+        if regionId == .dnevnikRu {
+            let dnevnikCookies = cookies.filter { $0.domain.localizedCaseInsensitiveContains("dnevnik.ru") }
+            relevant = dnevnikCookies.isEmpty ? cookies : dnevnikCookies
+        } else {
+            relevant = cookies
+        }
+        var seen = Set<String>()
+        var pairs: [String] = []
+        for c in relevant {
+            if seen.insert(c.name).inserted {
+                pairs.append("\(c.name)=\(c.value)")
+            }
+        }
+        let header = pairs.joined(separator: "; ")
+        return header.isEmpty ? nil : header
+    }
+
     private func completeAuth(token: String?, cookies: String?) {
         let session = AuthSession(
             systemId: region.id,
@@ -89,6 +109,7 @@ struct GosuslugiAuthSheet: View {
 
 private struct GosuslugiWebView: UIViewRepresentable {
     let url: URL
+    let regionId: RegionSystemId
     let callbackPatterns: [String]
     let onURLChange: (String) -> Void
     let onCapture: (String?, String?) -> Void
@@ -116,18 +137,23 @@ private struct GosuslugiWebView: UIViewRepresentable {
             self.parent = parent
         }
 
+        private func isAuthHost(_ urlString: String) -> Bool {
+            guard let host = URL(string: urlString)?.host?.lowercased() else { return false }
+            return host == "login.dnevnik.ru" || host == "gosuslugi.ru" || host.hasSuffix(".gosuslugi.ru")
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let urlString = webView.url?.absoluteString else { return }
             parent.onURLChange(urlString)
 
             let urlToken = extractToken(from: urlString)
-            let matched = urlToken != nil || parent.callbackPatterns.contains {
+            let matched = urlToken != nil || (!isAuthHost(urlString) && parent.callbackPatterns.contains {
                 urlString.localizedCaseInsensitiveContains($0)
-            }
+            })
             if !matched {
                 if urlString.localizedCaseInsensitiveContains("dnevnik.ru") || urlString.localizedCaseInsensitiveContains("invalid_scope") {
                     webView.evaluateJavaScript(
-                        "(function(){ var t = (document.body && document.body.innerText) || ''; if(t.indexOf('не разрешенные') !== -1 || t.indexOf('неразрешенные') !== -1 || t.indexOf('не разрешённые') !== -1){ window.location.href='https://dnevnik.ru/userfeed'; } })();"
+                        "(function(){ var t = ((document.body && document.body.innerText) || '').toLowerCase(); if(t.indexOf('неправильный набор прав') !== -1 || t.indexOf('не разрешен') !== -1 || t.indexOf('неразрешен') !== -1 || t.indexOf('не разрешён') !== -1){ window.location.href='https://login.dnevnik.ru/login'; } })();"
                     )
                 }
                 return
@@ -135,13 +161,14 @@ private struct GosuslugiWebView: UIViewRepresentable {
             guard !captured else { return }
             captured = true
 
+            let regionId = parent.regionId
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                let cookieHeader = GosuslugiAuthSheet.buildCookieHeader(from: cookies, regionId: regionId)
                 webView.evaluateJavaScript("localStorage.getItem('access_token') || localStorage.getItem('token') || ''") { result, _ in
                     let jsToken = result as? String
                     let finalToken = urlToken ?? (jsToken?.isEmpty == true ? nil : jsToken)
                     DispatchQueue.main.async {
-                        self.parent.onCapture(finalToken, cookieHeader.isEmpty ? nil : cookieHeader)
+                        self.parent.onCapture(finalToken, cookieHeader)
                     }
                 }
             }

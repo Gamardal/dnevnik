@@ -62,6 +62,7 @@ fun GosuslugiAuthScreen(
             "https://dnevnik.ru",
             "https://schools.dnevnik.ru",
             "https://children.dnevnik.ru",
+            "https://login.dnevnik.ru",
             "https://api.dnevnik.ru",
             region.portalUrl,
         ).distinct()
@@ -186,6 +187,11 @@ fun GosuslugiAuthScreen(
                             return false
                         }
 
+                        private fun isAuthHost(url: String): Boolean {
+                            val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty()
+                            return host == "login.dnevnik.ru" || host == "gosuslugi.ru" || host.endsWith(".gosuslugi.ru")
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             val pageUrl = url ?: return
                             currentUrl = pageUrl
@@ -194,7 +200,7 @@ fun GosuslugiAuthScreen(
                                 finishCapture(pageUrl, urlToken)
                                 return
                             }
-                            val matched = region.callbackUrlPatterns.any {
+                            val matched = !isAuthHost(pageUrl) && region.callbackUrlPatterns.any {
                                 pageUrl.contains(it, ignoreCase = true)
                             }
                             if (matched && !captured) {
@@ -203,9 +209,9 @@ fun GosuslugiAuthScreen(
                                     null,
                                 )
                             } else if (pageUrl.contains("dnevnik.ru", ignoreCase = true) || pageUrl.contains("invalid_scope", ignoreCase = true)) {
-                                // Fallback to standard Dnevnik.ru web portal if OAuth2 scope/client_id is restricted
+                                // Fallback to standard Dnevnik.ru login/portal if OAuth2 scope/client_id is restricted
                                 view?.evaluateJavascript(
-                                    "(function(){ var t = (document.body && document.body.innerText) || ''; if(t.indexOf('не разрешенные') !== -1 || t.indexOf('неразрешенные') !== -1 || t.indexOf('не разрешённые') !== -1){ window.location.href='https://dnevnik.ru/userfeed'; } })();",
+                                    "(function(){ var t = ((document.body && document.body.innerText) || '').toLowerCase(); if(t.indexOf('неправильный набор прав') !== -1 || t.indexOf('не разрешен') !== -1 || t.indexOf('неразрешен') !== -1 || t.indexOf('не разрешён') !== -1){ window.location.href='https://login.dnevnik.ru/login'; } })();",
                                     null,
                                 )
                             }

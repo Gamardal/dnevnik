@@ -187,9 +187,15 @@ final class DiaryStore: ObservableObject {
     }
 
     func refreshForBackground() async {
-        guard let activeSession = session, !activeSession.isDemo,
-              let token = extractBearerToken(from: activeSession) else { return }
-        try? await fetchDnevnikApiV2(token: token, currentSession: activeSession)
+        guard let activeSession = session, !activeSession.isDemo else { return }
+        if let token = extractBearerToken(from: activeSession) {
+            if (try? await fetchDnevnikApiV2(token: token, currentSession: activeSession)) != nil {
+                return
+            }
+        }
+        if let cookies = activeSession.cookies, !cookies.isEmpty {
+            try? await fetchDnevnikViaWebCookies(cookies: cookies, currentSession: activeSession)
+        }
     }
 
     func toggleHomeworkCompleted(id: String) {
@@ -354,20 +360,580 @@ final class DiaryStore: ObservableObject {
             defer { isLoadingData = false }
 
             let token = extractBearerToken(from: activeSession)
-            guard let token else {
+            let cookies = activeSession.cookies ?? ""
+
+            if let token {
+                do {
+                    try await fetchDnevnikApiV2(token: token, currentSession: activeSession)
+                    return
+                } catch {
+                    if cookies.isEmpty {
+                        self.loadError = "Ошибка загрузки (\(activeSession.regionName)): \(error.localizedDescription)"
+                        return
+                    }
+                }
+            }
+
+            if cookies.isEmpty {
                 self.schedule = []
                 self.grades = []
                 self.homework = []
-                self.loadError = "Сессия сохранена (\(activeSession.regionName)), но токен API не получен. Войдите ещё раз."
+                self.loadError = "Сессия сохранена (\(activeSession.regionName)), но данные авторизации не получены. Войдите ещё раз."
                 return
             }
 
             do {
-                try await fetchDnevnikApiV2(token: token, currentSession: activeSession)
+                try await fetchDnevnikViaWebCookies(cookies: cookies, currentSession: activeSession)
             } catch {
                 self.loadError = "Ошибка загрузки (\(activeSession.regionName)): \(error.localizedDescription)"
             }
         }
+    }
+
+    private func fetchDnevnikViaWebCookies(cookies: String, currentSession: AuthSession) async throws {
+        let (feedFinalUrl, feedHtml) = try await webGet("https://dnevnik.ru/userfeed", cookies: cookies)
+        if feedFinalUrl.localizedCaseInsensitiveContains("login.dnevnik.ru") ||
+            (feedHtml.localizedCaseInsensitiveContains("login.dnevnik.ru") &&
+             !feedHtml.localizedCaseInsensitiveContains("userfeed") &&
+             !feedHtml.localizedCaseInsensitiveContains("contextRegionUrl")) {
+            throw NSError(domain: "Dnevnik", code: 401, userInfo: [NSLocalizedDescriptionKey: "Сессия истекла — выйдите и войдите через Госуслуги заново."])
+        }
+
+        let regionPrefix = extractRegionPrefix(finalUrl: feedFinalUrl, html: feedHtml)
+        let marksCandidates = Array(NSOrderedSet(array: [
+            "https://dnevnik.ru\(regionPrefix)/marks",
+            "https://dnevnik.ru/marks",
+            "https://dnevnik.ru/v2/marks"
+        ])) as? [String] ?? ["https://dnevnik.ru/marks"]
+
+        var marksFinalUrl = ""
+        var marksHtml = ""
+        for candidate in marksCandidates {
+            if let (finalU, html) = try? await webGet(candidate, cookies: cookies) {
+                if finalU.localizedCaseInsensitiveContains("login.dnevnik.ru") {
+                    throw NSError(domain: "Dnevnik", code: 401, userInfo: [NSLocalizedDescriptionKey: "Сессия истекла — выйдите и войдите через Госуслуги заново."])
+                }
+                if !html.isEmpty {
+                    marksFinalUrl = finalU
+                    marksHtml = html
+                    break
+                }
+            }
+        }
+
+        var extraHtml = ""
+        var ctx = extractWebContext(urls: [feedFinalUrl, marksFinalUrl], htmlList: [marksHtml, feedHtml])
+        if ctx.personId.isEmpty || ctx.schoolId.isEmpty {
+            for extraUrl in ["https://schools.dnevnik.ru/v2/schedules/", "https://schools.dnevnik.ru/v2/homework"] {
+                if let (finalU, html) = try? await webGet(extraUrl, cookies: cookies),
+                   !finalU.localizedCaseInsensitiveContains("login.dnevnik.ru"),
+                   !html.isEmpty {
+                    extraHtml += "\n" + html
+                    ctx = extractWebContext(urls: [feedFinalUrl, marksFinalUrl, finalU], htmlList: [marksHtml, feedHtml, extraHtml])
+                    if !ctx.personId.isEmpty && !ctx.schoolId.isEmpty { break }
+                }
+            }
+        }
+
+        guard !ctx.personId.isEmpty, !ctx.schoolId.isEmpty else {
+            throw NSError(domain: "Dnevnik", code: 404, userInfo: [NSLocalizedDescriptionKey: "Не удалось определить профиль ученика на портале. Попробуйте войти ещё раз."])
+        }
+
+        self.cachedPersonId = ctx.personId
+        self.cachedSchoolId = ctx.schoolId
+        self.session = AuthSession(
+            systemId: currentSession.systemId,
+            regionName: currentSession.regionName,
+            serverUrl: currentSession.serverUrl,
+            accessToken: currentSession.accessToken,
+            cookies: currentSession.cookies,
+            studentName: ctx.studentName ?? currentSession.studentName,
+            schoolName: ctx.schoolName ?? currentSession.schoolName,
+            className: ctx.className ?? currentSession.className,
+            isDemo: false
+        )
+
+        let nowSec = Int(Date().timeIntervalSince1970)
+        let startSec = nowSec - 21 * 86400
+        let endSec = nowSec + 21 * 86400
+        let diaryUrl = "https://dnevnik.ru\(regionPrefix)/api/v2/marks/diary?personId=\(ctx.personId)&schoolId=\(ctx.schoolId)&startDate=\(startSec)&finishDate=\(endSec)"
+        let (_, diaryRaw) = (try? await webGet(diaryUrl, cookies: cookies)) ?? ("", "")
+
+        let resolvedGroupId = !ctx.groupId.isEmpty ? ctx.groupId : (firstRegexCapture(patterns: [
+            #""groupId"\s*:\s*"?(\d+)"?"#,
+            #""eduGroupId"\s*:\s*"?(\d+)"?"#
+        ], in: diaryRaw) ?? "")
+
+        var marksJsonUrl = "https://dnevnik.ru\(regionPrefix)/api/v2/marks/school/\(ctx.schoolId)/person/\(ctx.personId)?timestamp=\(nowSec * 1000)"
+        if !resolvedGroupId.isEmpty {
+            marksJsonUrl += "&groupId=\(resolvedGroupId)"
+        }
+        let (_, marksJsonRaw) = (try? await webGet(marksJsonUrl, cookies: cookies)) ?? ("", "")
+
+        let schoolMarksParsed = parseWebMarksSchoolJson(marksJsonRaw)
+        let diaryParsed = parseWebDiaryJson(diaryRaw, grades: schoolMarksParsed.grades, workTypesMap: schoolMarksParsed.workTypes)
+        let finalGrades = schoolMarksParsed.grades.isEmpty ? diaryParsed.fallbackGrades : schoolMarksParsed.grades
+
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let cutoff = fmt.string(from: Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date())
+        let recentLessonIds = diaryParsed.schedule
+            .filter { $0.date >= cutoff }
+            .flatMap { $0.lessons }
+            .map(\.id)
+        let targetLessonIds = Array(Set(diaryParsed.homework.compactMap(\.lessonId) + recentLessonIds))
+        let lessonFilesMap = targetLessonIds.isEmpty
+            ? [:]
+            : await fetchLessonAttachments(schoolId: ctx.schoolId, lessonIds: targetLessonIds, cookies: cookies)
+
+        let existingHwLessonIds = Set(diaryParsed.homework.compactMap(\.lessonId))
+        var extraHomeworkFromLessons: [HomeworkItem] = []
+        for day in diaryParsed.schedule {
+            for l in day.lessons {
+                if let files = lessonFilesMap[l.id], !files.isEmpty, !existingHwLessonIds.contains(l.id) {
+                    extraHomeworkFromLessons.append(
+                        HomeworkItem(
+                            id: "lesson-hw-\(l.id)",
+                            subject: l.subject,
+                            dateAssigned: day.date,
+                            dueDate: day.date,
+                            text: (l.homeworkSummary?.isEmpty == false ? l.homeworkSummary : nil) ?? l.topic ?? "Материалы урока",
+                            teacher: l.teacher.isEmpty ? nil : l.teacher,
+                            isCompleted: false,
+                            attachments: files,
+                            lessonId: l.id,
+                            topic: l.topic,
+                            attachStatus: diaryParsed.attachStatusByLessonId[l.id] ?? "unknown"
+                        )
+                    )
+                }
+            }
+        }
+
+        let parsedHomework = (diaryParsed.homework.map { item -> HomeworkItem in
+            let extra = item.lessonId.flatMap { lessonFilesMap[$0] } ?? []
+            let status = item.lessonId.flatMap { diaryParsed.attachStatusByLessonId[$0] } ?? item.attachStatus
+            let existingUrls = Set(item.attachments.map(\.url))
+            let merged = extra.isEmpty ? item.attachments : (item.attachments + extra.filter { !existingUrls.contains($0.url) })
+            return HomeworkItem(
+                id: item.id,
+                subject: item.subject,
+                dateAssigned: item.dateAssigned,
+                dueDate: item.dueDate,
+                text: item.text,
+                teacher: item.teacher,
+                isCompleted: item.isCompleted,
+                attachments: merged,
+                lessonId: item.lessonId,
+                topic: item.topic,
+                attachStatus: status
+            )
+        } + extraHomeworkFromLessons).sorted { $0.dueDate > $1.dueDate }
+
+        let hwByLessonId = Dictionary(
+            parsedHomework.compactMap { hw in hw.lessonId.map { ($0, hw) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let parsedSchedule = diaryParsed.schedule.map { day in
+            DaySchedule(
+                date: day.date,
+                dayOfWeek: day.dayOfWeek,
+                shortDay: day.shortDay,
+                lessons: day.lessons.map { l in
+                    let hwMatch = hwByLessonId[l.id]
+                    let extra = (lessonFilesMap[l.id] ?? []) + (hwMatch?.attachments ?? [])
+                    let resolvedHw = (l.homeworkSummary?.isEmpty == false ? l.homeworkSummary : nil)
+                        ?? (hwMatch?.text.isEmpty == false ? hwMatch?.text : nil)
+                    let existingUrls = Set(l.attachments.map(\.url))
+                    var seenUrls = existingUrls
+                    var merged = l.attachments
+                    for att in extra where !seenUrls.contains(att.url) {
+                        seenUrls.insert(att.url)
+                        merged.append(att)
+                    }
+                    let lessonGrades = l.grades.isEmpty
+                        ? finalGrades.filter { g in
+                            if let gLid = g.lessonId, !gLid.isEmpty { return gLid == l.id }
+                            return g.date == day.date && g.subject == l.subject
+                        }
+                        : l.grades
+                    return Lesson(
+                        id: l.id,
+                        number: l.number,
+                        startTime: l.startTime,
+                        endTime: l.endTime,
+                        subject: l.subject,
+                        room: l.room,
+                        teacher: l.teacher,
+                        topic: l.topic,
+                        homeworkSummary: resolvedHw,
+                        hasAttachments: l.hasAttachments || !merged.isEmpty,
+                        attachments: merged,
+                        grades: lessonGrades
+                    )
+                }
+            )
+        }
+
+        let personalSubjects = Array(Set(
+            parsedSchedule.flatMap { $0.lessons.map { $0.subject.trimmingCharacters(in: .whitespacesAndNewlines) } }
+                .filter { !$0.isEmpty }
+        )).sorted()
+        self.allSubjects = personalSubjects.isEmpty ? schoolMarksParsed.subjects : personalSubjects
+        self.grades = finalGrades
+        self.homework = applyCompletedHomework(parsedHomework)
+        self.schedule = parsedSchedule
+        saveCachedSnapshot()
+        notifyAboutNewGrades(finalGrades)
+        syncWidgetData()
+    }
+
+    private func webGet(_ urlString: String, cookies: String) async throws -> (String, String) {
+        guard let url = URL(string: urlString) else {
+            throw NSError(domain: "Dnevnik", code: 400, userInfo: [NSLocalizedDescriptionKey: "Неверный URL"])
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.setValue(cookies, forHTTPHeaderField: "Cookie")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json, text/html, */*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "Dnevnik", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+        }
+        let finalUrl = response.url?.absoluteString ?? urlString
+        let body = String(data: data, encoding: .utf8) ?? ""
+        return (finalUrl, body)
+    }
+
+    private func extractRegionPrefix(finalUrl: String, html: String) -> String {
+        if let region = firstRegexCapture(patterns: [#"/r/([^/?#"'\s]+)"#], in: finalUrl) {
+            return "/r/\(region)"
+        }
+        if let ctxUrl = firstRegexCapture(patterns: [#""contextRegionUrl"\s*:\s*"([^"]+)""#], in: html),
+           let region = firstRegexCapture(patterns: [#"/r/([^/?#"'\s]+)"#], in: ctxUrl) {
+            return "/r/\(region)"
+        }
+        if let region = firstRegexCapture(patterns: [#"/r/([^/?#"'\s]+)/marks"#], in: html) {
+            return "/r/\(region)"
+        }
+        return ""
+    }
+
+    private func firstRegexCapture(patterns: [String], in text: String) -> String? {
+        guard !text.isEmpty else { return nil }
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { continue }
+            if let match = regex.firstMatch(in: text, range: fullRange), match.numberOfRanges > 1 {
+                let r = match.range(at: 1)
+                if r.location != NSNotFound {
+                    let val = nsText.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty { return val }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func extractWebContext(urls: [String], htmlList: [String]) -> (personId: String, schoolId: String, groupId: String, studentName: String?, schoolName: String?, className: String?) {
+        let combinedUrls = urls.joined(separator: " ")
+        let combinedHtml = htmlList.joined(separator: "\n")
+        let combinedAll = combinedUrls + "\n" + combinedHtml
+
+        let personId = firstRegexCapture(patterns: [
+            #""personId(?:_str)?"\s*:\s*"?(\d+)"?"#,
+            #"[?&]person(?:Id)?=(\d+)"#,
+            #""person"\s*:\s*\{[^}]*"id(?:_str)?"\s*:\s*"?(\d+)"?"#
+        ], in: combinedAll) ?? ""
+
+        let schoolId = firstRegexCapture(patterns: [
+            #""schoolId(?:_str)?"\s*:\s*"?(\d+)"?"#,
+            #""contextSchoolId"\s*:\s*"?(\d+)"?"#,
+            #"[?&]school(?:Id)?=(\d+)"#,
+            #""school"\s*:\s*\{[^}]*"id(?:_str)?"\s*:\s*"?(\d+)"?"#
+        ], in: combinedAll) ?? ""
+
+        let groupId = firstRegexCapture(patterns: [
+            #""(?:eduGroup|group)Id(?:_str)?"\s*:\s*"?(\d+)"?"#,
+            #"[?&](?:eduGroup|group)(?:Id)?=(\d+)"#,
+            #""(?:eduGroup|group)"\s*:\s*\{[^}]*"id(?:_str)?"\s*:\s*"?(\d+)"?"#
+        ], in: combinedAll) ?? ""
+
+        let studentName = firstRegexCapture(patterns: [
+            #"class="user-name[^"]*"[^>]*>([^<]+)<"#,
+            #""shortName"\s*:\s*"([^"]+)""#,
+            #""fullName"\s*:\s*"([^"]+)""#
+        ], in: combinedHtml)
+
+        let schoolName = firstRegexCapture(patterns: [
+            #""schoolName"\s*:\s*"([^"]+)""#,
+            #""school"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)""#
+        ], in: combinedHtml)
+
+        let className = firstRegexCapture(patterns: [
+            #""groupName"\s*:\s*"([^"]+)""#,
+            #""(?:eduGroup|group)"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)""#
+        ], in: combinedHtml)
+
+        return (personId, schoolId, groupId, studentName, schoolName, className)
+    }
+
+    private func parseWebMarksSchoolJson(_ raw: String) -> (workTypes: [String: (String, Int)], grades: [Grade], subjects: [String]) {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([:], [], [])
+        }
+        var workTypesMap: [String: (String, Int)] = [:]
+        for wt in (root["workTypes"] as? [[String: Any]] ?? []) {
+            let id = (wt["id_str"] as? String) ?? (wt["id"] as? NSNumber)?.stringValue ?? ""
+            let name = (wt["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let weight = max(1, wt["weight"] as? Int ?? 1)
+            if !id.isEmpty, !name.isEmpty { workTypesMap[id] = (name, weight) }
+        }
+
+        var grades: [Grade] = []
+        var subjects: [String] = []
+        for (i, s) in (root["subjects"] as? [[String: Any]] ?? []).enumerated() {
+            let rawSubj = (s["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subjName = rawSubj.isEmpty ? "Предмет" : rawSubj
+            subjects.append(subjName)
+            for (j, w) in (s["works"] as? [[String: Any]] ?? []).enumerated() {
+                let lid = (w["lessonId_str"] as? String)
+                    ?? (w["lessonId"] as? String)
+                    ?? (w["lessonId"] as? NSNumber)?.stringValue
+                    ?? (w["lesson_str"] as? String)
+                    ?? (w["lesson"] as? String)
+                    ?? (w["lesson"] as? NSNumber)?.stringValue
+                    ?? ""
+                let wtId = (w["workTypeId_str"] as? String)
+                    ?? (w["workTypeId"] as? String)
+                    ?? (w["workTypeId"] as? NSNumber)?.stringValue
+                    ?? (w["workType"] as? String)
+                    ?? ""
+                let wtName = (w["workTypeName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let wWeight = w["weight"] as? Int ?? 0
+                if !wtId.isEmpty, !wtName.isEmpty, wWeight > 0, workTypesMap[wtId] == nil {
+                    workTypesMap[wtId] = (wtName, wWeight)
+                }
+                let wText = ((w["text"] as? String) ?? (w["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let wDate = String(((w["date"] as? String) ?? (w["targetDate"] as? String) ?? (w["sentDate"] as? String) ?? "").prefix(10))
+                let (resolvedName, inferredWeight) = resolveWorkTypeAndWeight(wType: nil, wText: wText, wTypeId: wtId, schoolWorkTypes: workTypesMap)
+                let displayType = (!wtName.isEmpty && workTypesMap[wtId] == nil) ? wtName : resolvedName
+                let reason = wText.isEmpty ? displayType : "\(displayType): \(wText)"
+
+                var marksList = w["marks"] as? [[String: Any]] ?? []
+                if marksList.isEmpty, let single = w["mark"] as? [String: Any] {
+                    marksList = [single]
+                }
+                for (k, m) in marksList.enumerated() {
+                    let textVal = m["textValue"] as? String
+                    let val = Int(textVal ?? "") ?? (m["value"] as? Int ?? 0)
+                    guard (1...5).contains(val) else { continue }
+                    let mWeight = m["weight"] as? Int ?? 0
+                    let weight = mWeight > 0 ? mWeight : (wWeight > 0 ? wWeight : inferredWeight)
+                    let weightLabel: String = switch weight {
+                    case 5: "Итоговая / КР"
+                    case 4: "Контрольная / Тема"
+                    case 3: "Практическая"
+                    case 2: "Опрос / Самост."
+                    default: "Работа на уроке"
+                    }
+                    let mDate = String((m["date"] as? String ?? "").prefix(10))
+                    let date = mDate.isEmpty ? wDate : mDate
+                    let comment = (m["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let mid = (m["id_str"] as? String) ?? (m["id"] as? NSNumber)?.stringValue ?? "ws-\(i)-\(j)-\(k)"
+                    grades.append(
+                        Grade(
+                            id: mid,
+                            subject: subjName,
+                            value: val,
+                            date: date,
+                            reason: reason,
+                            weight: weight,
+                            weightLabel: weightLabel,
+                            teacher: nil,
+                            comment: comment,
+                            lessonId: lid.isEmpty ? nil : lid
+                        )
+                    )
+                }
+            }
+        }
+        return (workTypesMap, grades, Array(Set(subjects)).sorted())
+    }
+
+    private func parseWebDiaryJson(
+        _ raw: String,
+        grades: [Grade],
+        workTypesMap: [String: (String, Int)]
+    ) -> (schedule: [DaySchedule], homework: [HomeworkItem], fallbackGrades: [Grade], attachStatusByLessonId: [String: String]) {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let daysArr = root["days"] as? [[String: Any]] else {
+            return ([], [], [], [:])
+        }
+
+        let isoFmt = DateFormatter()
+        isoFmt.dateFormat = "yyyy-MM-dd"
+        let fullFmt = DateFormatter()
+        fullFmt.locale = Locale(identifier: "ru_RU")
+        fullFmt.dateFormat = "EEEE, d MMM"
+        let shortFmt = DateFormatter()
+        shortFmt.locale = Locale(identifier: "ru_RU")
+        shortFmt.dateFormat = "EE"
+
+        var daySchedules: [DaySchedule] = []
+        var homeworkList: [HomeworkItem] = []
+        var fallbackGrades: [Grade] = []
+        var attachMap: [String: String] = [:]
+
+        for (i, dayObj) in daysArr.enumerated() {
+            let rawLessons = dayObj["lessons"] as? [[String: Any]] ?? []
+            var dayIso = String(((dayObj["date"] as? String) ?? (dayObj["day"] as? String) ?? "").prefix(10))
+            if dayIso.isEmpty, let firstDate = rawLessons.first?["date"] as? String {
+                dayIso = String(firstDate.prefix(10))
+            }
+            guard !dayIso.isEmpty else { continue }
+
+            var lessons: [Lesson] = []
+            for (j, l) in rawLessons.enumerated() {
+                if (l["isCanceled"] as? Bool) == true || ((l["status"] as? String)?.caseInsensitiveCompare("Canceled") == .orderedSame) {
+                    continue
+                }
+                let lid = (l["id_str"] as? String) ?? (l["id"] as? String) ?? (l["id"] as? NSNumber)?.stringValue ?? "wd-\(i)-\(j)"
+                let rawNum = l["number"] as? Int ?? 0
+                let displayNum = rawNum > 0 ? rawNum : lessons.count + 1
+                let subj = (l["subject"] as? [String: Any])?["name"] as? String
+                    ?? (l["subjectName"] as? String)
+                    ?? (l["subject"] as? String)
+                    ?? "Урок"
+                let startT = Self.clockTimes((l["startTime"] as? String) ?? (l["start"] as? String) ?? "").first
+                let endT = Self.clockTimes((l["endTime"] as? String) ?? (l["finishTime"] as? String) ?? (l["finish"] as? String) ?? "").first
+                let hrs = Self.clockTimes((l["hours"] as? String) ?? (l["time"] as? String) ?? "")
+                let resolvedStart = startT ?? hrs.first ?? "Урок \(displayNum)"
+                let resolvedEnd = endT ?? hrs.dropFirst().first ?? ""
+                let rawPlace = (l["place"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let room = rawPlace.isEmpty ? "—" : rawPlace
+                let topic = (l["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let teacher = (l["teacherName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? ((l["teacher"] as? [String: Any])?["shortName"] as? String)
+                    ?? ((l["teacher"] as? [String: Any])?["name"] as? String)
+                    ?? ""
+
+                var hwText: String? = nil
+                if let hwObj = l["homework"] as? [String: Any] {
+                    hwText = (hwObj["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let reqAttach = hwObj["workIsAttachRequired"] as? Bool ?? false
+                    let attachStatus = reqAttach ? "required" : "none"
+                    attachMap[lid] = attachStatus
+                    if hwText != nil || reqAttach {
+                        let hwId = (hwObj["id_str"] as? String) ?? (hwObj["id"] as? NSNumber)?.stringValue ?? "hw-\(lid)"
+                        let sent = String((hwObj["sentDate"] as? String ?? "").prefix(10))
+                        let due = String((hwObj["targetDate"] as? String ?? "").prefix(10))
+                        homeworkList.append(
+                            HomeworkItem(
+                                id: hwId,
+                                subject: subj,
+                                dateAssigned: sent.isEmpty ? dayIso : sent,
+                                dueDate: due.isEmpty ? dayIso : due,
+                                text: hwText ?? "Прикрепить файл к заданию",
+                                teacher: teacher.isEmpty ? nil : teacher,
+                                isCompleted: hwObj["isDone"] as? Bool ?? false,
+                                attachments: [],
+                                lessonId: lid,
+                                topic: topic,
+                                attachStatus: attachStatus
+                            )
+                        )
+                    }
+                } else if let hwStr = l["homework"] as? String, !hwStr.isEmpty {
+                    hwText = hwStr
+                    homeworkList.append(
+                        HomeworkItem(
+                            id: "hw-\(lid)",
+                            subject: subj,
+                            dateAssigned: dayIso,
+                            dueDate: dayIso,
+                            text: hwStr,
+                            teacher: teacher.isEmpty ? nil : teacher,
+                            isCompleted: false,
+                            attachments: [],
+                            lessonId: lid,
+                            topic: topic
+                        )
+                    )
+                }
+
+                let marksArr = (l["marks"] as? [[String: Any]]) ?? (l["workMarks"] as? [[String: Any]]) ?? []
+                for (k, m) in marksArr.enumerated() {
+                    let textVal = m["textValue"] as? String
+                    let valNum = Int(textVal ?? "") ?? (m["value"] as? Int ?? 0)
+                    guard (1...5).contains(valNum) else { continue }
+                    let wtId = (m["workTypeId"] as? String) ?? (m["workType"] as? String) ?? ""
+                    let (typeName, inferredWeight) = resolveWorkTypeAndWeight(wType: nil, wText: "", wTypeId: wtId, schoolWorkTypes: workTypesMap)
+                    let mWeight = m["weight"] as? Int ?? 0
+                    let w = mWeight > 0 ? mWeight : inferredWeight
+                    let weightLabel = w >= 4 ? "Контрольная / Тема" : (w == 3 ? "Практическая" : (w == 2 ? "Опрос / Самост." : "Работа на уроке"))
+                    let mDate = String((m["date"] as? String ?? "").prefix(10))
+                    let mid = (m["id_str"] as? String) ?? (m["id"] as? NSNumber)?.stringValue ?? "wdm-\(lid)-\(k)"
+                    fallbackGrades.append(
+                        Grade(
+                            id: mid,
+                            subject: subj,
+                            value: valNum,
+                            date: mDate.isEmpty ? dayIso : mDate,
+                            reason: typeName,
+                            weight: w,
+                            weightLabel: weightLabel,
+                            teacher: nil,
+                            comment: (m["comment"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                            lessonId: lid
+                        )
+                    )
+                }
+
+                let lessonGrades = grades.filter { g in
+                    if let gLid = g.lessonId, !gLid.isEmpty { return gLid == lid }
+                    return g.date == dayIso && g.subject == subj
+                }
+                lessons.append(
+                    Lesson(
+                        id: lid,
+                        number: displayNum,
+                        startTime: resolvedStart,
+                        endTime: resolvedEnd,
+                        subject: subj,
+                        room: room,
+                        teacher: teacher,
+                        topic: topic,
+                        homeworkSummary: hwText,
+                        hasAttachments: false,
+                        grades: lessonGrades
+                    )
+                )
+            }
+
+            if !lessons.isEmpty {
+                let d = isoFmt.date(from: dayIso) ?? Date()
+                daySchedules.append(
+                    DaySchedule(
+                        date: dayIso,
+                        dayOfWeek: fullFmt.string(from: d).capitalized,
+                        shortDay: shortFmt.string(from: d).capitalized,
+                        lessons: lessons.sorted { $0.number < $1.number }
+                    )
+                )
+            }
+        }
+
+        return (
+            daySchedules.sorted { $0.date < $1.date },
+            homeworkList.sorted { $0.dueDate > $1.dueDate },
+            fallbackGrades,
+            attachMap
+        )
     }
 
     private func fetchDnevnikApiV2(token: String, currentSession: AuthSession) async throws {

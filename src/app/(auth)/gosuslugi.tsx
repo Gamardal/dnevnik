@@ -83,15 +83,36 @@ export default function GosuslugiAuthScreen() {
     router.replace('/(tabs)');
   };
 
+  const isAuthHost = (url: string) => {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return host === 'login.dnevnik.ru' || host === 'gosuslugi.ru' || host.endsWith('.gosuslugi.ru');
+    } catch {
+      return false;
+    }
+  };
+
   const handleNavigationChange = (navState: WebViewNavigation) => {
     setCurrentUrl(navState.url);
 
-    const matched = region.callbackUrlPatterns.some((pattern) =>
-      navState.url.toLowerCase().includes(pattern.toLowerCase())
-    );
+    const hasToken = navState.url.toLowerCase().includes('access_token=');
+    const matched =
+      hasToken ||
+      (!isAuthHost(navState.url) &&
+        region.callbackUrlPatterns.some((pattern) =>
+          navState.url.toLowerCase().includes(pattern.toLowerCase())
+        ));
 
     if (matched && !navState.loading && !hasCaptured) {
       webViewRef.current?.injectJavaScript(EXTRACT_SESSION_JS);
+    } else if (
+      !navState.loading &&
+      (navState.url.toLowerCase().includes('login.dnevnik.ru') ||
+        navState.url.toLowerCase().includes('invalid_scope'))
+    ) {
+      webViewRef.current?.injectJavaScript(
+        "(function(){ var t = ((document.body && document.body.innerText) || '').toLowerCase(); if(t.indexOf('неправильный набор прав') !== -1 || t.indexOf('не разрешен') !== -1 || t.indexOf('неразрешен') !== -1 || t.indexOf('не разрешён') !== -1){ window.location.href='https://login.dnevnik.ru/login'; } })(); true;"
+      );
     }
   };
 

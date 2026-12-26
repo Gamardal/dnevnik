@@ -15,11 +15,11 @@
       "tintColor": "2563EB",
       "versions": [
         {
-          "version": "1.0.29",
+          "version": "1.0.30",
           "date": "2026-12-26",
           "size": 2600000,
-          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.29/DnevnikPlus-iOS-unsigned.ipa",
-          "localizedDescription": "Исправлена ошибка прав доступа при входе через Госуслуги / Дневник.ру (удалён заблокированный scope и добавлен автопереход на веб-портал).",
+          "downloadURL": "https://github.com/Gamardal/dnevnik/releases/download/v1.0.30/DnevnikPlus-iOS-unsigned.ipa",
+          "localizedDescription": "Исправлена ошибка «Неправильный набор прав доступа» при входе в Дневник.ру через Госуслуги (переход на стандартный вход login.dnevnik.ru/login и полноценная загрузка дневника по web-сессии на Android и iOS).",
           "minOSVersion": "16.0"
         }
       ],

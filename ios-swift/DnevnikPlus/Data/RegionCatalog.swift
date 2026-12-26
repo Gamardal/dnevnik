@@ -22,8 +22,8 @@ enum RegionCatalog {
             description: "Региональный электронный дневник с входом через ЕСИА Госуслуги",
             regionsExample: "СПб, Ленобласть, Пермский край, Новосибирская, Омская обл. и др.",
             portalUrl: "https://dnevnik.ru",
-            gosuslugiAuthUrl: "https://login.dnevnik.ru/oauth2?response_type=token&client_id=b8006d75-70a9-4291-885c-13d8511bb2ae",
-            callbackUrlPatterns: ["access_token=", "dnevnik.ru/userfeed", "schools.dnevnik.ru", "children.dnevnik.ru"],
+            gosuslugiAuthUrl: "https://login.dnevnik.ru/login",
+            callbackUrlPatterns: ["access_token=", "/userfeed", "schools.dnevnik.ru", "children.dnevnik.ru"],
             requiresServerUrl: false,
             defaultServerUrl: "",
             badge: "Дневник.ру"

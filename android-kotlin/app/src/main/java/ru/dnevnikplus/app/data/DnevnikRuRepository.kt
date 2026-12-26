@@ -52,8 +52,15 @@ object DnevnikRuRepository {
 
         try {
             if (!bearerToken.isNullOrBlank()) {
-                val apiResult = fetchViaDnevnikApiV2(bearerToken, cookies)
+                val apiResult = runCatching { fetchViaDnevnikApiV2(bearerToken, cookies) }.getOrNull()
                 if (apiResult != null) return@withContext apiResult
+            }
+
+            if (cookies.isBlank()) {
+                return@withContext LiveLoadResult(
+                    snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                    errorMessage = "Не получены cookies от Госуслуг. Войдите ещё раз и дождитесь загрузки ленты дневника.",
+                )
             }
 
             return@withContext fetchViaWebPages(session, cookies, bearerToken)
@@ -72,7 +79,7 @@ object DnevnikRuRepository {
         return match?.groupValues?.getOrNull(1)?.trim()
     }
 
-    private fun fetchViaWebPages(
+    private suspend fun fetchViaWebPages(
         session: AuthSession,
         cookies: String,
         bearerToken: String?,
@@ -84,9 +91,11 @@ object DnevnikRuRepository {
             baseUrl
         }
 
-        val feedHtml = httpGet(feedUrl, cookies, bearerToken)
-        if (feedHtml.contains("login.dnevnik.ru", ignoreCase = true) &&
-            !feedHtml.contains("userfeed", ignoreCase = true)
+        val (feedFinalUrl, feedHtml) = httpGetWithFinalUrl(feedUrl, cookies, bearerToken)
+        if (feedFinalUrl.contains("login.dnevnik.ru", ignoreCase = true) ||
+            (feedHtml.contains("login.dnevnik.ru", ignoreCase = true) &&
+                !feedHtml.contains("userfeed", ignoreCase = true) &&
+                !feedHtml.contains("contextRegionUrl", ignoreCase = true))
         ) {
             return LiveLoadResult(
                 snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
@@ -94,29 +103,182 @@ object DnevnikRuRepository {
             )
         }
 
-        val studentName = Regex("class=\"user-name[^\"]*\"[^>]*>([^<]+)<")
-            .find(feedHtml)?.groupValues?.getOrNull(1)?.trim()
-            ?: Regex("\"shortName\"\\s*:\\s*\"([^\"]+)\"")
-                .find(feedHtml)?.groupValues?.getOrNull(1)?.trim()
+        val regionPrefix = extractRegionPrefix(feedFinalUrl, feedHtml)
+        val marksCandidates = listOf(
+            "https://dnevnik.ru$regionPrefix/marks",
+            "https://dnevnik.ru/marks",
+            "https://dnevnik.ru/v2/marks",
+        ).distinct()
+
+        var marksFinalUrl = ""
+        var marksHtml = ""
+        for (candidate in marksCandidates) {
+            val res = runCatching { httpGetWithFinalUrl(candidate, cookies, bearerToken) }.getOrNull() ?: continue
+            if (res.first.contains("login.dnevnik.ru", ignoreCase = true)) {
+                return LiveLoadResult(
+                    snapshot = DiarySnapshot(emptyList(), emptyList(), emptyList()),
+                    errorMessage = "Сессия истекла — нажмите «Сменить регион или выйти» и войдите через Госуслуги заново.",
+                )
+            }
+            if (res.second.isNotBlank()) {
+                marksFinalUrl = res.first
+                marksHtml = res.second
+                break
+            }
+        }
+
+        var extraHtml = ""
+        var ctx = extractWebContext(listOf(feedFinalUrl, marksFinalUrl), listOf(marksHtml, feedHtml))
+        if (ctx.personId.isBlank() || ctx.schoolId.isBlank()) {
+            for (extraUrl in listOf("https://schools.dnevnik.ru/v2/schedules/", "https://schools.dnevnik.ru/v2/homework")) {
+                val res = runCatching { httpGetWithFinalUrl(extraUrl, cookies, bearerToken) }.getOrNull() ?: continue
+                if (!res.first.contains("login.dnevnik.ru", ignoreCase = true) && res.second.isNotBlank()) {
+                    extraHtml += "\n" + res.second
+                    ctx = extractWebContext(listOf(feedFinalUrl, marksFinalUrl, res.first), listOf(marksHtml, feedHtml, extraHtml))
+                    if (ctx.personId.isNotBlank() && ctx.schoolId.isBlank().not()) break
+                }
+            }
+        }
+
+        val studentName = ctx.studentName ?: session.studentName
+        val schoolName = ctx.schoolName ?: session.schoolName
+        val className = ctx.className ?: session.className
+
+        if (ctx.personId.isNotBlank() && ctx.schoolId.isNotBlank()) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val startSec = nowSec - 21L * 86400L
+            val endSec = nowSec + 21L * 86400L
+            val diaryRaw = runCatching {
+                httpGet(
+                    "https://dnevnik.ru$regionPrefix/api/v2/marks/diary?personId=${ctx.personId}&schoolId=${ctx.schoolId}&startDate=$startSec&finishDate=$endSec",
+                    cookies,
+                    null,
+                )
+            }.getOrNull().orEmpty()
+
+            val resolvedGroupId = ctx.groupId.ifBlank {
+                extractRegexFirst(
+                    listOf(
+                        Regex("\"groupId\"\\s*:\\s*\"?(\\d+)\"?"),
+                        Regex("\"eduGroupId\"\\s*:\\s*\"?(\\d+)\"?"),
+                    ),
+                    diaryRaw,
+                ).orEmpty()
+            }
+
+            val marksJsonUrl = buildString {
+                append("https://dnevnik.ru$regionPrefix/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}")
+                append("?timestamp=${System.currentTimeMillis()}")
+                if (resolvedGroupId.isNotBlank()) append("&groupId=$resolvedGroupId")
+            }
+            val marksJsonRaw = runCatching { httpGet(marksJsonUrl, cookies, null) }.getOrNull().orEmpty()
+
+            val schoolMarksParsed = parseWebMarksSchoolJson(marksJsonRaw)
+            val diaryParsed = parseWebDiaryJson(diaryRaw, schoolMarksParsed.grades, schoolMarksParsed.workTypes)
+            val grades = if (schoolMarksParsed.grades.isNotEmpty()) schoolMarksParsed.grades else diaryParsed.fallbackGrades
+
+            val todayMinus14 = LocalDate.now().minusDays(14).toString()
+            val recentLessonIds = diaryParsed.schedule
+                .filter { it.date >= todayMinus14 }
+                .flatMap { it.lessons }
+                .map { it.id }
+            val targetLessonIds = (diaryParsed.homework.mapNotNull { it.lessonId } + recentLessonIds).distinct()
+            val lessonFilesMap = if (targetLessonIds.isNotEmpty()) {
+                fetchLessonAttachments(
+                    schoolId = ctx.schoolId,
+                    lessonIds = targetLessonIds,
+                    cookies = cookies,
+                )
+            } else {
+                emptyMap()
+            }
+
+            val existingHwLessonIds = diaryParsed.homework.mapNotNull { it.lessonId }.toSet()
+            val extraHomeworkFromLessons = diaryParsed.schedule.flatMap { day ->
+                day.lessons.mapNotNull { l ->
+                    val files = lessonFilesMap[l.id].orEmpty()
+                    if (files.isEmpty() || l.id in existingHwLessonIds) {
+                        null
+                    } else {
+                        HomeworkItem(
+                            id = "lesson-hw-${l.id}",
+                            subject = l.subject,
+                            dateAssigned = day.date,
+                            dueDate = day.date,
+                            text = l.homeworkSummary?.takeIf { it.isNotBlank() } ?: (l.topic ?: "Материалы урока"),
+                            isCompleted = false,
+                            attachments = files,
+                            lessonId = l.id,
+                            topic = l.topic,
+                            attachStatus = diaryParsed.attachStatusByLessonId[l.id] ?: "unknown",
+                        )
+                    }
+                }
+            }
+
+            val homework = (diaryParsed.homework.map { item ->
+                val extra = item.lessonId?.let { lessonFilesMap[it] }.orEmpty()
+                val status = item.lessonId?.let { diaryParsed.attachStatusByLessonId[it] } ?: item.attachStatus
+                if (extra.isEmpty()) {
+                    item.copy(attachStatus = status)
+                } else {
+                    val existingUrls = item.attachments.map { it.url }.toSet()
+                    item.copy(attachments = item.attachments + extra.filter { it.url !in existingUrls }, attachStatus = status)
+                }
+            } + extraHomeworkFromLessons).sortedByDescending { it.dueDate }
+
+            val hwByLessonId = homework.filter { !it.lessonId.isNullOrBlank() }.associateBy { it.lessonId!! }
+            val schedule = diaryParsed.schedule.map { day ->
+                day.copy(
+                    lessons = day.lessons.map { l ->
+                        val hwMatch = hwByLessonId[l.id]
+                        val extra = lessonFilesMap[l.id].orEmpty() + hwMatch?.attachments.orEmpty()
+                        val resolvedHw = l.homeworkSummary?.takeIf { it.isNotBlank() } ?: hwMatch?.text?.takeIf { it.isNotBlank() }
+                        val lessonGrades = if (l.grades.isNotEmpty()) {
+                            l.grades
+                        } else {
+                            grades.filter { g ->
+                                if (!g.lessonId.isNullOrBlank()) g.lessonId == l.id else g.date == day.date && g.subject == l.subject
+                            }
+                        }
+                        if (extra.isEmpty()) {
+                            l.copy(homeworkSummary = resolvedHw, grades = lessonGrades)
+                        } else {
+                            val existingUrls = l.attachments.map { it.url }.toSet()
+                            l.copy(
+                                homeworkSummary = resolvedHw,
+                                hasAttachments = true,
+                                attachments = l.attachments + extra.distinctBy { it.url }.filter { it.url !in existingUrls },
+                                grades = lessonGrades,
+                            )
+                        }
+                    },
+                )
+            }
+
+            val personalSubjects = schedule.flatMap { it.lessons }.map { it.subject.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+            val allSubjects = if (personalSubjects.isNotEmpty()) personalSubjects else schoolMarksParsed.subjects
+            if (schedule.isNotEmpty() || grades.isNotEmpty() || homework.isNotEmpty()) {
+                return LiveLoadResult(
+                    snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework, allSubjects = allSubjects),
+                    studentName = studentName,
+                    schoolName = schoolName,
+                    className = className,
+                )
+            }
+        }
 
         val scheduleHtml = runCatching {
             val schedUrl = Regex("href=\"(https?://[^\"]*schedules[^\"]*)\"")
                 .find(feedHtml)?.groupValues?.getOrNull(1)
-                ?: "https://dnevnik.ru/schedules"
+                ?: "https://schools.dnevnik.ru/v2/schedules/"
             httpGet(schedUrl, cookies, bearerToken)
-        }.getOrNull().orEmpty()
-
-        val marksHtml = runCatching {
-            val marksUrl = Regex("href=\"(https?://[^\"]*(?:marks|currentprogress)[^\"]*)\"")
-                .find(feedHtml)?.groupValues?.getOrNull(1)
-                ?: "https://dnevnik.ru/marks"
-            httpGet(marksUrl, cookies, bearerToken)
         }.getOrNull().orEmpty()
 
         val homeworkHtml = runCatching {
             val hwUrl = Regex("href=\"(https?://[^\"]*homework[^\"]*)\"")
                 .find(feedHtml)?.groupValues?.getOrNull(1)
-                ?: "https://dnevnik.ru/homework"
+                ?: "https://schools.dnevnik.ru/v2/homework"
             httpGet(hwUrl, cookies, bearerToken)
         }.getOrNull().orEmpty()
 
@@ -126,15 +288,410 @@ object DnevnikRuRepository {
 
         val hasAnyData = schedule.isNotEmpty() || grades.isNotEmpty() || homework.isNotEmpty()
         val notice = if (!hasAnyData) {
-            "Вход выполнен (${studentName ?: session.regionName}), но формат страницы этого региона отличается. Откройте «Живой портал» ниже, чтобы увидеть дневник напрямую."
+            "Вход выполнен ($studentName), но формат страницы этого региона отличается. Откройте «Живой портал» ниже, чтобы увидеть дневник напрямую."
         } else {
             null
         }
 
         return LiveLoadResult(
             snapshot = DiarySnapshot(schedule = schedule, grades = grades, homework = homework),
-            studentName = studentName ?: session.studentName,
+            studentName = studentName,
+            schoolName = schoolName,
+            className = className,
             errorMessage = notice,
+        )
+    }
+
+    private data class WebAuthContext(
+        val personId: String = "",
+        val schoolId: String = "",
+        val groupId: String = "",
+        val studentName: String? = null,
+        val schoolName: String? = null,
+        val className: String? = null,
+    )
+
+    private fun extractRegionPrefix(finalUrl: String, html: String): String {
+        Regex("/r/([^/?#\"'\\s]+)").find(finalUrl)?.groupValues?.getOrNull(1)?.let {
+            return "/r/$it"
+        }
+        Regex("\"contextRegionUrl\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)?.let { ctxUrl ->
+            Regex("/r/([^/?#\"'\\s]+)").find(ctxUrl)?.groupValues?.getOrNull(1)?.let {
+                return "/r/$it"
+            }
+        }
+        Regex("/r/([^/?#\"'\\s]+)/marks").find(html)?.groupValues?.getOrNull(1)?.let {
+            return "/r/$it"
+        }
+        return ""
+    }
+
+    private fun extractRegexFirst(patterns: List<Regex>, text: String): String? {
+        for (p in patterns) {
+            val v = p.find(text)?.groupValues?.getOrNull(1)?.trim()
+            if (!v.isNullOrBlank()) return v
+        }
+        return null
+    }
+
+    private fun extractWebContext(urls: List<String>, htmlList: List<String>): WebAuthContext {
+        val combinedUrls = urls.joinToString(" ")
+        val combinedHtml = htmlList.joinToString("\n")
+        val stateJsons = htmlList.mapNotNull { extractInitialState(it) }
+
+        var personId = ""
+        var schoolId = ""
+        var groupId = ""
+        var studentName: String? = null
+        var schoolName: String? = null
+        var className: String? = null
+
+        for (state in stateJsons) {
+            if (personId.isBlank()) {
+                personId = state.optString("personId").ifBlank { state.optString("personId_str") }
+                    .ifBlank { state.optJSONObject("person")?.let { it.optString("id_str").ifBlank { it.optString("id") } }.orEmpty() }
+                    .ifBlank { state.optJSONObject("user")?.let { it.optString("personId_str").ifBlank { it.optString("personId") } }.orEmpty() }
+            }
+            if (schoolId.isBlank()) {
+                schoolId = state.optString("schoolId").ifBlank { state.optString("schoolId_str") }
+                    .ifBlank { state.optJSONObject("school")?.let { it.optString("id_str").ifBlank { it.optString("id") } }.orEmpty() }
+            }
+            if (groupId.isBlank()) {
+                groupId = state.optString("groupId").ifBlank { state.optString("eduGroupId") }
+                    .ifBlank { state.optJSONObject("eduGroup")?.let { it.optString("id_str").ifBlank { it.optString("id") } }.orEmpty() }
+                    .ifBlank { state.optJSONObject("group")?.let { it.optString("id_str").ifBlank { it.optString("id") } }.orEmpty() }
+            }
+            if (studentName.isNullOrBlank()) {
+                studentName = state.optJSONObject("person")?.optString("shortName")?.takeIf { it.isNotBlank() }
+                    ?: state.optJSONObject("user")?.optString("shortName")?.takeIf { it.isNotBlank() }
+            }
+            if (schoolName.isNullOrBlank()) {
+                schoolName = state.optJSONObject("school")?.optString("name")?.takeIf { it.isNotBlank() }
+            }
+            if (className.isNullOrBlank()) {
+                className = state.optJSONObject("eduGroup")?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?: state.optJSONObject("group")?.optString("name")?.takeIf { it.isNotBlank() }
+            }
+        }
+
+        if (personId.isBlank()) {
+            personId = extractRegexFirst(
+                listOf(
+                    Regex("\"personId(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                    Regex("[?&]person(?:Id)?=(\\d+)"),
+                    Regex("\"person\"\\s*:\\s*\\{[^}]*\"id(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                ),
+                combinedUrls + "\n" + combinedHtml,
+            ).orEmpty()
+        }
+        if (schoolId.isBlank()) {
+            schoolId = extractRegexFirst(
+                listOf(
+                    Regex("\"schoolId(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                    Regex("\"contextSchoolId\"\\s*:\\s*\"?(\\d+)\"?"),
+                    Regex("[?&]school(?:Id)?=(\\d+)"),
+                    Regex("\"school\"\\s*:\\s*\\{[^}]*\"id(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                ),
+                combinedUrls + "\n" + combinedHtml,
+            ).orEmpty()
+        }
+        if (groupId.isBlank()) {
+            groupId = extractRegexFirst(
+                listOf(
+                    Regex("\"(?:eduGroup|group)Id(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                    Regex("[?&](?:eduGroup|group)(?:Id)?=(\\d+)"),
+                    Regex("\"(?:eduGroup|group)\"\\s*:\\s*\\{[^}]*\"id(?:_str)?\"\\s*:\\s*\"?(\\d+)\"?"),
+                ),
+                combinedUrls + "\n" + combinedHtml,
+            ).orEmpty()
+        }
+        if (studentName.isNullOrBlank()) {
+            studentName = extractRegexFirst(
+                listOf(
+                    Regex("class=\"user-name[^\"]*\"[^>]*>([^<]+)<"),
+                    Regex("\"shortName\"\\s*:\\s*\"([^\"]+)\""),
+                    Regex("\"fullName\"\\s*:\\s*\"([^\"]+)\""),
+                ),
+                combinedHtml,
+            )
+        }
+        if (schoolName.isNullOrBlank()) {
+            schoolName = extractRegexFirst(
+                listOf(
+                    Regex("\"schoolName\"\\s*:\\s*\"([^\"]+)\""),
+                    Regex("\"school\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\""),
+                ),
+                combinedHtml,
+            )
+        }
+        if (className.isNullOrBlank()) {
+            className = extractRegexFirst(
+                listOf(
+                    Regex("\"groupName\"\\s*:\\s*\"([^\"]+)\""),
+                    Regex("\"(?:eduGroup|group)\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\""),
+                ),
+                combinedHtml,
+            )
+        }
+
+        return WebAuthContext(
+            personId = personId,
+            schoolId = schoolId,
+            groupId = groupId,
+            studentName = studentName,
+            schoolName = schoolName,
+            className = className,
+        )
+    }
+
+    private data class WebSchoolMarksResult(
+        val workTypes: Map<String, Pair<String, Int>> = emptyMap(),
+        val grades: List<Grade> = emptyList(),
+        val subjects: List<String> = emptyList(),
+    )
+
+    private fun parseWebMarksSchoolJson(raw: String): WebSchoolMarksResult {
+        if (raw.isBlank()) return WebSchoolMarksResult()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return WebSchoolMarksResult()
+        val workTypesMap = mutableMapOf<String, Pair<String, Int>>()
+        val wtArr = root.optJSONArray("workTypes") ?: JSONArray()
+        for (i in 0 until wtArr.length()) {
+            val wt = wtArr.optJSONObject(i) ?: continue
+            val id = wt.optString("id_str").ifBlank { wt.optString("id") }
+            val name = wt.optString("name").trim()
+            val weight = wt.optInt("weight", 1).coerceAtLeast(1)
+            if (id.isNotBlank() && name.isNotBlank()) workTypesMap[id] = name to weight
+        }
+
+        val grades = mutableListOf<Grade>()
+        val subjects = mutableListOf<String>()
+        val subjArr = root.optJSONArray("subjects") ?: JSONArray()
+        for (i in 0 until subjArr.length()) {
+            val s = subjArr.optJSONObject(i) ?: continue
+            val subjName = s.optString("name").trim().ifBlank { "Предмет" }
+            if (subjName.isNotBlank()) subjects.add(subjName)
+            val works = s.optJSONArray("works") ?: JSONArray()
+            for (j in 0 until works.length()) {
+                val w = works.optJSONObject(j) ?: continue
+                val lid = w.optString("lessonId_str").ifBlank {
+                    w.optString("lessonId").ifBlank { w.optString("lesson_str").ifBlank { w.optString("lesson") } }
+                }
+                val wtId = w.optString("workTypeId_str").ifBlank { w.optString("workTypeId").ifBlank { w.optString("workType") } }
+                val wtName = w.optString("workTypeName").trim()
+                val wWeight = w.optInt("weight", 0)
+                if (wtId.isNotBlank() && wtName.isNotBlank() && wWeight > 0) {
+                    workTypesMap.putIfAbsent(wtId, wtName to wWeight)
+                }
+                val wText = w.optString("text").ifBlank { w.optString("title") }.trim()
+                val wDate = w.optString("date").ifBlank { w.optString("targetDate").ifBlank { w.optString("sentDate") } }.take(10)
+                val (resolvedName, inferredWeight) = resolveWorkTypeAndWeight(null, wText, wtId, workTypesMap)
+                val displayType = if (wtName.isNotBlank() && workTypesMap[wtId] == null) wtName else resolvedName
+                val reason = if (wText.isNotBlank()) "$displayType: $wText" else displayType
+
+                val marksList = mutableListOf<JSONObject>()
+                val mArr = w.optJSONArray("marks")
+                if (mArr != null) {
+                    for (k in 0 until mArr.length()) mArr.optJSONObject(k)?.let { marksList.add(it) }
+                } else {
+                    w.optJSONObject("mark")?.let { marksList.add(it) }
+                }
+
+                for ((k, m) in marksList.withIndex()) {
+                    val value = m.optString("textValue").toIntOrNull() ?: m.optInt("value", 0)
+                    if (value !in 1..5) continue
+                    val apiWeight = m.optInt("weight", 0).takeIf { it > 0 } ?: wWeight
+                    val weight = if (apiWeight > 0) apiWeight else inferredWeight
+                    val weightLabel = when (weight) {
+                        5 -> "Итоговая / КР"
+                        4 -> "Контрольная / Тема"
+                        3 -> "Практическая"
+                        2 -> "Опрос / Самост."
+                        else -> "Работа на уроке"
+                    }
+                    val date = m.optString("date").take(10).ifBlank { wDate }
+                    val comment = m.optString("comment").takeIf { it.isNotBlank() && it != "null" }
+                    grades.add(
+                        Grade(
+                            id = m.optString("id_str").ifBlank { m.optString("id", "ws-$i-$j-$k") },
+                            subject = subjName,
+                            value = value,
+                            date = date,
+                            reason = reason,
+                            weight = weight,
+                            weightLabel = weightLabel,
+                            comment = comment,
+                            lessonId = lid.takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+        }
+        return WebSchoolMarksResult(workTypesMap, grades, subjects.distinct().sorted())
+    }
+
+    private data class WebDiaryParseResult(
+        val schedule: List<DaySchedule> = emptyList(),
+        val homework: List<HomeworkItem> = emptyList(),
+        val fallbackGrades: List<Grade> = emptyList(),
+        val attachStatusByLessonId: Map<String, String> = emptyMap(),
+    )
+
+    private fun parseWebDiaryJson(
+        raw: String,
+        grades: List<Grade>,
+        workTypesMap: Map<String, Pair<String, Int>>,
+    ): WebDiaryParseResult {
+        if (raw.isBlank()) return WebDiaryParseResult()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return WebDiaryParseResult()
+        val daysArr = root.optJSONArray("days") ?: return WebDiaryParseResult()
+        val ruLocale = Locale("ru")
+        val daySchedules = mutableListOf<DaySchedule>()
+        val homeworkList = mutableListOf<HomeworkItem>()
+        val fallbackGrades = mutableListOf<Grade>()
+        val attachMap = mutableMapOf<String, String>()
+
+        for (i in 0 until daysArr.length()) {
+            val dayObj = daysArr.optJSONObject(i) ?: continue
+            val rawLessons = dayObj.optJSONArray("lessons") ?: continue
+            var dayIso = dayObj.optString("date").ifBlank { dayObj.optString("day") }.take(10)
+            if (dayIso.isBlank() && rawLessons.length() > 0) {
+                dayIso = rawLessons.optJSONObject(0)?.optString("date")?.take(10).orEmpty()
+            }
+            if (dayIso.isBlank()) continue
+
+            val lessons = mutableListOf<Lesson>()
+            for (j in 0 until rawLessons.length()) {
+                val l = rawLessons.optJSONObject(j) ?: continue
+                if (l.optBoolean("isCanceled", false) || l.optString("status").equals("Canceled", ignoreCase = true)) {
+                    continue
+                }
+                val lid = l.optString("id_str").ifBlank { l.optString("id", "wd-$i-$j") }
+                val rawNum = l.optInt("number", 0)
+                val displayNum = if (rawNum > 0) rawNum else lessons.size + 1
+                val subj = l.optJSONObject("subject")?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?: l.optString("subjectName").takeIf { it.isNotBlank() }
+                    ?: l.optString("subject").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                    ?: "Урок"
+                val startT = clockTimes(l.optString("startTime").ifBlank { l.optString("start") }).firstOrNull()
+                val endT = clockTimes(l.optString("endTime").ifBlank { l.optString("finishTime").ifBlank { l.optString("finish") } }).firstOrNull()
+                val hrs = clockTimes(l.optString("hours").ifBlank { l.optString("time") })
+                val resolvedStart = startT ?: hrs.firstOrNull() ?: "Урок $displayNum"
+                val resolvedEnd = endT ?: hrs.getOrNull(1).orEmpty()
+                val room = l.optString("place").trim().ifBlank { "—" }
+                val topic = l.optString("title").takeIf { it.isNotBlank() && it != "null" }
+                val teacher = l.optString("teacherName").takeIf { it.isNotBlank() }
+                    ?: l.optJSONObject("teacher")?.let { it.optString("shortName").ifBlank { it.optString("name") } }.orEmpty()
+
+                var hwText: String? = null
+                val hwObj = l.optJSONObject("homework")
+                if (hwObj != null) {
+                    hwText = hwObj.optString("text").takeIf { it.isNotBlank() && it != "null" }
+                    val reqAttach = hwObj.optBoolean("workIsAttachRequired", false)
+                    val attachStatus = if (reqAttach) "required" else "none"
+                    attachMap[lid] = attachStatus
+                    if (!hwText.isNullOrBlank() || reqAttach) {
+                        homeworkList.add(
+                            HomeworkItem(
+                                id = hwObj.optString("id_str").ifBlank { hwObj.optString("id", "hw-$lid") },
+                                subject = subj,
+                                dateAssigned = hwObj.optString("sentDate").take(10).ifBlank { dayIso },
+                                dueDate = hwObj.optString("targetDate").take(10).ifBlank { dayIso },
+                                text = hwText ?: "Прикрепить файл к заданию",
+                                teacher = teacher.takeIf { it.isNotBlank() },
+                                isCompleted = hwObj.optBoolean("isDone", false),
+                                attachments = emptyList(),
+                                lessonId = lid,
+                                topic = topic,
+                                attachStatus = attachStatus,
+                            ),
+                        )
+                    }
+                } else {
+                    val hwStr = l.optString("homework").takeIf { it.isNotBlank() && it != "null" && !it.startsWith("{") }
+                    if (!hwStr.isNullOrBlank()) {
+                        hwText = hwStr
+                        homeworkList.add(
+                            HomeworkItem(
+                                id = "hw-$lid",
+                                subject = subj,
+                                dateAssigned = dayIso,
+                                dueDate = dayIso,
+                                text = hwStr,
+                                teacher = teacher.takeIf { it.isNotBlank() },
+                                isCompleted = false,
+                                attachments = emptyList(),
+                                lessonId = lid,
+                                topic = topic,
+                            ),
+                        )
+                    }
+                }
+
+                val marksArr = l.optJSONArray("marks") ?: l.optJSONArray("workMarks")
+                if (marksArr != null) {
+                    for (k in 0 until marksArr.length()) {
+                        val m = marksArr.optJSONObject(k) ?: continue
+                        val valNum = m.optString("textValue").toIntOrNull() ?: m.optInt("value", 0)
+                        if (valNum !in 1..5) continue
+                        val wtId = m.optString("workTypeId").ifBlank { m.optString("workType") }
+                        val (typeName, inferredWeight) = resolveWorkTypeAndWeight(null, "", wtId, workTypesMap)
+                        val w = m.optInt("weight", 0).takeIf { it > 0 } ?: inferredWeight
+                        fallbackGrades.add(
+                            Grade(
+                                id = m.optString("id_str").ifBlank { m.optString("id", "wdm-$lid-$k") },
+                                subject = subj,
+                                value = valNum,
+                                date = m.optString("date").take(10).ifBlank { dayIso },
+                                reason = typeName,
+                                weight = w,
+                                weightLabel = if (w >= 4) "Контрольная / Тема" else if (w == 3) "Практическая" else if (w == 2) "Опрос / Самост." else "Работа на уроке",
+                                comment = m.optString("comment").takeIf { it.isNotBlank() && it != "null" },
+                                lessonId = lid,
+                            ),
+                        )
+                    }
+                }
+
+                val lessonGrades = grades.filter { g ->
+                    if (!g.lessonId.isNullOrBlank()) g.lessonId == lid else g.date == dayIso && g.subject == subj
+                }
+                lessons.add(
+                    Lesson(
+                        id = lid,
+                        number = displayNum,
+                        startTime = resolvedStart,
+                        endTime = resolvedEnd,
+                        subject = subj,
+                        room = room,
+                        teacher = teacher,
+                        topic = topic,
+                        homeworkSummary = hwText,
+                        hasAttachments = false,
+                        grades = lessonGrades,
+                    ),
+                )
+            }
+
+            if (lessons.isNotEmpty()) {
+                val parsedDate = runCatching { LocalDate.parse(dayIso) }.getOrNull()
+                val dayName = parsedDate?.dayOfWeek?.getDisplayName(TextStyle.FULL, ruLocale)?.replaceFirstChar { it.uppercase() } ?: dayIso
+                val shortName = parsedDate?.dayOfWeek?.getDisplayName(TextStyle.SHORT, ruLocale)?.replaceFirstChar { it.uppercase() } ?: dayIso
+                daySchedules.add(
+                    DaySchedule(
+                        date = dayIso,
+                        dayOfWeek = dayName,
+                        shortDay = shortName,
+                        lessons = lessons.sortedBy { it.number },
+                    ),
+                )
+            }
+        }
+
+        return WebDiaryParseResult(
+            schedule = daySchedules.sortedBy { it.date },
+            homework = homeworkList.sortedByDescending { it.dueDate },
+            fallbackGrades = fallbackGrades,
+            attachStatusByLessonId = attachMap,
         )
     }
 
@@ -1006,26 +1563,41 @@ object DnevnikRuRepository {
         }
     }
 
-    private fun httpGet(url: String, cookies: String, bearerToken: String?): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "application/json, text/html, */*")
-            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-            if (!bearerToken.isNullOrBlank()) {
-                setRequestProperty("Access-Token", bearerToken)
-                setRequestProperty("Authorization", "Bearer $bearerToken")
+    private fun httpGetWithFinalUrl(url: String, cookies: String, bearerToken: String?): Pair<String, String> {
+        var currentUrl = url
+        repeat(6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json, text/html, */*")
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Access-Token", bearerToken)
+                    setRequestProperty("Authorization", "Bearer $bearerToken")
+                }
+                connectTimeout = 15_000
+                readTimeout = 20_000
             }
-            connectTimeout = 15_000
-            readTimeout = 20_000
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location").orEmpty()
+                conn.disconnect()
+                if (loc.isBlank()) throw IllegalStateException("HTTP $code")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                return@repeat
+            }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            return currentUrl to body
         }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) {
-            throw IllegalStateException("HTTP $code")
-        }
-        return body
+        throw IllegalStateException("Too many redirects")
     }
+
+    private fun httpGet(url: String, cookies: String, bearerToken: String?): String =
+        httpGetWithFinalUrl(url, cookies, bearerToken).second
 }
