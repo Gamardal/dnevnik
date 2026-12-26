@@ -202,10 +202,10 @@ fun GosuslugiAuthScreen(
                                     "(function(){ var t = localStorage.getItem('access_token') || localStorage.getItem('token') || ''; DnevnikBridge.onToken(t); })();",
                                     null,
                                 )
-                            } else if (pageUrl.contains("login.dnevnik.ru/oauth2", ignoreCase = true)) {
-                                // Fallback to standard Dnevnik.ru login if OAuth2 client_id is restricted
+                            } else if (pageUrl.contains("dnevnik.ru", ignoreCase = true) || pageUrl.contains("invalid_scope", ignoreCase = true)) {
+                                // Fallback to standard Dnevnik.ru web portal if OAuth2 scope/client_id is restricted
                                 view?.evaluateJavascript(
-                                    "(function(){ if(document.body && document.body.innerText.indexOf('не разрешенные') !== -1){ window.location.href='https://login.dnevnik.ru/login'; } })();",
+                                    "(function(){ var t = (document.body && document.body.innerText) || ''; if(t.indexOf('не разрешенные') !== -1 || t.indexOf('неразрешенные') !== -1 || t.indexOf('не разрешённые') !== -1){ window.location.href='https://dnevnik.ru/userfeed'; } })();",
                                     null,
                                 )
                             }

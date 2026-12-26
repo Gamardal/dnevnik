@@ -42,7 +42,12 @@ struct GosuslugiAuthSheet: View {
                 )
 
                 Button {
-                    completeAuth(token: nil, cookies: nil)
+                    WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                        let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                        DispatchQueue.main.async {
+                            completeAuth(token: nil, cookies: cookieHeader.isEmpty ? nil : cookieHeader)
+                        }
+                    }
                 } label: {
                     Label("Я уже вошёл в дневник", systemImage: "checkmark.circle")
                         .font(.subheadline.bold())
@@ -120,9 +125,9 @@ private struct GosuslugiWebView: UIViewRepresentable {
                 urlString.localizedCaseInsensitiveContains($0)
             }
             if !matched {
-                if urlString.localizedCaseInsensitiveContains("login.dnevnik.ru/oauth2") {
+                if urlString.localizedCaseInsensitiveContains("dnevnik.ru") || urlString.localizedCaseInsensitiveContains("invalid_scope") {
                     webView.evaluateJavaScript(
-                        "if(document.body && document.body.innerText.indexOf('не разрешенные') !== -1){ window.location.href='https://login.dnevnik.ru/login'; }"
+                        "(function(){ var t = (document.body && document.body.innerText) || ''; if(t.indexOf('не разрешенные') !== -1 || t.indexOf('неразрешенные') !== -1 || t.indexOf('не разрешённые') !== -1){ window.location.href='https://dnevnik.ru/userfeed'; } })();"
                     )
                 }
                 return
